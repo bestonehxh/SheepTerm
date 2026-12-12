@@ -92,3 +92,33 @@ final class WindowDragGateView: NSView {
         if isHidden || !area.contains(convert(point, from: nil)) { release() }
     }
 }
+
+extension TitleBarDoubleClick {
+    /// A double-click on the empty top bar (6.2 (10)): what the system's
+    /// title bar would do. The bar is our own view laid over a hidden title
+    /// bar, so AppKit never sees that double-click itself. Not in full
+    /// screen, where the system's own title bar does nothing either.
+    static func perform(in window: NSWindow? = NSApp.keyWindow) {
+        guard let window, !window.styleMask.contains(.fullScreen) else { return }
+        switch current() {
+        case .zoom: window.zoom(nil)
+        case .minimize: window.miniaturize(nil)
+        case .none: break
+        }
+    }
+}
+
+import SwiftUI
+
+/// The empty part of the top bar that answers a double-click like a title
+/// bar (`TitleBarDoubleClick`). Clear, takes only the double-click; the
+/// window server still drags the window from it.
+struct TitleBarDoubleClickArea: View {
+    var body: some View {
+        Color.clear
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) { TitleBarDoubleClick.perform() }
+            .accessibilityHidden(true)
+    }
+}

@@ -669,7 +669,7 @@ struct AddHostsSheet: View {
             }
         }
         .padding(.vertical, 2)
-        .background(Color.white.opacity(hoveredRowID == id ? 0.04 : 0))
+        .background(Theme.ink.opacity(hoveredRowID == id ? 0.04 : 0))
         .onHover { inside in
             if inside { hoveredRowID = id } else if hoveredRowID == id { hoveredRowID = nil }
         }
@@ -1596,7 +1596,7 @@ struct ImportExamples: View {
             .textSelection(.enabled)
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.25)))
+            .background(RoundedRectangle(cornerRadius: 6).fill(Theme.well))
     }
 }
 
@@ -1658,7 +1658,7 @@ struct AddHostsPreviewNode: View {
         .frame(height: 20)
         .padding(.leading, CGFloat(indent + 1) * SidebarMetrics.step)
         .padding(.trailing, 4)
-        .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(active == row.id ? 0.10 : 0)))
+        .background(RoundedRectangle(cornerRadius: 4).fill(Theme.ink.opacity(active == row.id ? 0.10 : 0)))
         .contentShape(Rectangle())
         .onTapGesture { select(row.id) }
         .onDrag { NSItemProvider(object: row.id.uuidString as NSString) }
@@ -1693,7 +1693,7 @@ struct GridCell: ViewModifier {
             .font(.system(size: 12))
             .padding(.horizontal, 6)
             .frame(height: 24)
-            .background(RoundedRectangle(cornerRadius: 5).fill(Color.white.opacity(focused ? 0.08 : 0)))
+            .background(RoundedRectangle(cornerRadius: 5).fill(Theme.ink.opacity(focused ? 0.08 : 0)))
             .overlay(RoundedRectangle(cornerRadius: 5).stroke(Theme.accent.opacity(focused ? 0.8 : 0), lineWidth: 1))
     }
 }

@@ -33,6 +33,11 @@ nonisolated enum OptimizationPlan {
     enum Feature: String, CaseIterable, Identifiable, Sendable {
         case keyFirst, jumpServers, forwardsInAddHost, telnet, serial
         case environmentTags, cloudDocker, deviceFamilies, broadcast
+        /// Workspaces off (6.2 (11), the owner: "อยากให้ปิด workspace แต่ค่ายังอยู่
+        /// ก็แค่เอามารวมกัน"): every group in one list, the picker, Move to
+        /// Workspace and Workspace tiles hidden; `hostWorkspaces` and this
+        /// Mac's chosen workspace are kept as they are (`WorkspacePlan.isEnabled`).
+        case workspaces
 
         var id: String { rawValue }
         var key: String { "feature." + rawValue }

@@ -93,6 +93,21 @@ nonisolated enum Highlighter {
     private static let revisionBox = Mutex<UInt64>(0)
     nonisolated static var revision: UInt64 { revisionBox.withLock { $0 } }
 
+    /// The terminal theme's background (6.2 (10)). The rule colours are a
+    /// dark design; on a light theme `VendorHighlightProvider` darkens each
+    /// one against this (`TerminalPalette.adapt`). A change bumps `revision`,
+    /// so every provider rebuilds its palette before the next frame.
+    private static let backgroundBox = Mutex<UInt32>(TerminalPalette.designBackground)
+    nonisolated static var terminalBackground: UInt32 { backgroundBox.withLock { $0 } }
+    nonisolated static func setTerminalBackground(_ rgb: UInt32) {
+        let changed = backgroundBox.withLock { old -> Bool in
+            guard old != rgb else { return false }
+            old = rgb
+            return true
+        }
+        if changed { revisionBox.withLock { $0 &+= 1 } }
+    }
+
     /// Called from background highlight queues as well as the main actor.
     nonisolated static func setActive(_ sets: [Vendor: [HighlightRule]]) {
         var built = [ActiveRules](repeating: ActiveRules(), count: Vendor.allCases.count)

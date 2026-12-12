@@ -459,12 +459,50 @@ final class AppModel: ObservableObject {
     @Published var statusConnectionStyle: ConnectionIndicator = .wool {
         didSet { UserDefaults.standard.set(statusConnectionStyle.rawValue, forKey: ConnectionIndicator.storageKey) }
     }
-    @Published var terminalTheme = "sheepterm" {
+    @Published var terminalTheme = TerminalPalette.automaticID {
         didSet {
             UserDefaults.standard.set(terminalTheme, forKey: "terminalTheme")
             reapplyTerminalTheme()
         }
     }
+    /// Settings ▸ General ▸ Appearance (6.2 (10)).
+    @Published var appAppearance = AppAppearance.dark {
+        didSet {
+            guard appAppearance != oldValue else { return }
+            UserDefaults.standard.set(appAppearance.rawValue, forKey: AppAppearance.key)
+            applyAppearance()
+        }
+    }
+    /// Watches the system's light/dark for Appearance ▸ System.
+    private var systemAppearanceObserver: NSKeyValueObservation?
+
+    /// NSApp's appearance from the setting, then everything drawn from a
+    /// colour value rather than an appearance-aware colour: the terminal
+    /// theme (Automatic follows the app) and the highlight colours.
+    func applyAppearance() {
+        switch appAppearance {
+        case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
+        case .light: NSApp.appearance = NSAppearance(named: .aqua)
+        case .system: NSApp.appearance = nil
+        }
+        if systemAppearanceObserver == nil {
+            // effectiveAppearance changes when the setting does AND, on
+            // System, when the Mac flips between light and dark.
+            systemAppearanceObserver = NSApp.observe(\.effectiveAppearance, options: [.new]) { _, _ in
+                Task { @MainActor in AppModel.shared.appearanceDidChange() }
+            }
+        }
+        appearanceDidChange()
+    }
+
+    /// The light/dark the app shows now changed (or may have).
+    private func appearanceDidChange() {
+        let dark = Theme.appIsDark
+        guard dark != lastAppliedDark else { return }
+        lastAppliedDark = dark
+        reapplyTerminalTheme()
+    }
+    private var lastAppliedDark: Bool?
 
     // Terminal font — see Theme.swift for why these exist. Each setter writes
     // the default Theme.terminalFont reads and pushes the result to every tab.
@@ -517,6 +555,7 @@ final class AppModel: ObservableObject {
     /// resize the grid, which reaches the remote end through the existing
     /// sizeChanged path — nothing else to do here.
     func reapplyTerminalTheme() {
+        Highlighter.setTerminalBackground(Theme.currentTerminalTheme.background)
         for tab in tabs {
             switch tab.content {
             case .local(let controller): Theme.apply(to: controller.terminalView)
@@ -525,6 +564,7 @@ final class AppModel: ObservableObject {
             case .web, .files, .ping: break
             }
         }
+        NotificationCenter.default.post(name: Theme.terminalThemeDidChange, object: nil)
     }
 
     let store = HostStore()
@@ -551,14 +591,13 @@ final class AppModel: ObservableObject {
         safePasteEnabled = UserDefaults.standard.object(forKey: "safePasteEnabled") as? Bool ?? true
         confirmDangerousCommands = UserDefaults.standard.object(forKey: "confirmDangerousCommands") as? Bool ?? true
         autoPage = UserDefaults.standard.object(forKey: "autoPage") as? Bool ?? false
-        // DARK, always, and nothing to choose (4.0 (5)). The chrome colours,
-        // the terminal themes and every 10 pt secondary caption in the app
-        // were picked and measured against a dark ground; the light halves
-        // were a second design nobody used and nobody checked. Forced on
-        // NSApp so a window that inherits from somewhere else cannot arrive
-        // light either.
-        NSApp.appearance = NSAppearance(named: .darkAqua)
-        terminalTheme = UserDefaults.standard.string(forKey: "terminalTheme") ?? "sheepterm"
+        // Settings ▸ General ▸ Appearance (6.2 (10)): Dark (the default, as
+        // every build before), Light or System. Set on NSApp only: every
+        // window, panel and glass view inherits from it, so a change reaches
+        // all of them at once.
+        appAppearance = AppAppearance.stored(UserDefaults.standard.string(forKey: AppAppearance.key))
+        applyAppearance()
+        terminalTheme = UserDefaults.standard.string(forKey: "terminalTheme") ?? TerminalPalette.automaticID
         terminalFontFamily = Theme.terminalFontFamily
         terminalFontSize = Double(Theme.terminalFontSize)
         terminalFontWeight = Theme.terminalFontWeight
@@ -681,7 +720,8 @@ final class AppModel: ObservableObject {
         autoReconnect = defaults.object(forKey: "autoReconnect") as? Bool ?? true
         safePasteEnabled = defaults.object(forKey: "safePasteEnabled") as? Bool ?? true
         confirmDangerousCommands = defaults.object(forKey: "confirmDangerousCommands") as? Bool ?? true
-        terminalTheme = defaults.string(forKey: "terminalTheme") ?? "sheepterm"
+        terminalTheme = defaults.string(forKey: "terminalTheme") ?? TerminalPalette.automaticID
+        appAppearance = AppAppearance.stored(defaults.string(forKey: AppAppearance.key))
         terminalFontFamily = Theme.terminalFontFamily
         terminalFontSize = Double(Theme.terminalFontSize)
         terminalFontWeight = Theme.terminalFontWeight
@@ -1714,7 +1754,7 @@ final class AppModel: ObservableObject {
         host.split = request.split
         store.noteExplicitUserMutation()
         let shown = WorkspacePlan.load(UserDefaults.standard.data(forKey: WorkspacePlan.storageKey))
-        let visible = shown.visibleRoots(shown.selection(UserDefaults.standard.string(forKey: WorkspacePlan.selectionKey)), groups: store.groups)
+        let visible = shown.visibleRoots(shown.selection(UserDefaults.standard.string(forKey: WorkspacePlan.selectionKey), enabled: WorkspacePlan.isEnabled()), groups: store.groups)
         let fallback = GroupTree.children(of: nil, in: store.groups).first { visible?.contains($0.id) ?? true }?.id
         if let index = store.groups.firstIndex(where: { $0.id == (request.groupID ?? fallback) }) {
             store.groups[index].hosts.append(host)

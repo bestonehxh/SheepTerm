@@ -32,6 +32,7 @@ struct OptimizationSettingsView: View {
     @AppStorage(OptimizationPlan.Feature.cloudDocker.key) private var f_cloudDocker = OptimizationPlan.Feature.cloudDocker.defaultOn
     @AppStorage(OptimizationPlan.Feature.deviceFamilies.key) private var f_deviceFamilies = OptimizationPlan.Feature.deviceFamilies.defaultOn
     @AppStorage(OptimizationPlan.Feature.broadcast.key) private var f_broadcast = OptimizationPlan.Feature.broadcast.defaultOn
+    @AppStorage(OptimizationPlan.Feature.workspaces.key) private var f_workspaces = OptimizationPlan.Feature.workspaces.defaultOn
     @AppStorage(OptimizationPlan.savedPresetsKey) private var savedData: Data?
     /// Save as Preset… (new) or Rename… (that set's id).
     @State private var naming: Naming?
@@ -124,6 +125,8 @@ struct OptimizationSettingsView: View {
                 Toggle("Show Sidebar at Launch", isOn: $sidebarAtLaunch)
                 Toggle("Keep Sidebar Open", isOn: $sidebarStaysOpen)
                 Toggle("Group Colors", isOn: $groupColors)
+                Toggle("Workspaces", isOn: $f_workspaces)
+                    .help("Off: every group in one list. Your workspaces are kept.")
                 Picker("Host Badges", selection: $badgeStyle) {
                     Text("Coloured").tag(HostBadgeStyle.coloured)
                     Text("Grey").tag(HostBadgeStyle.grey)
@@ -194,6 +197,9 @@ struct OptimizationSettingsView: View {
             }
         }
         .formStyle(.grouped)
+        // The window background, the same as the Settings toolbar (6.2 (10)).
+        .scrollContentBackground(.hidden)
+        .background(Color(nsColor: .windowBackgroundColor))
         // The page is taller than the pane and scrolls: without these its
         // rows slid up under the toolbar and the traffic lights (6.0 (26)).
         .scrollEdgeEffectStyle(.hard, for: .top)
@@ -216,7 +222,8 @@ struct OptimizationSettingsView: View {
             aiEnabled: aiChrome.enabled, aiPanelShown: aiChrome.shown,
             features: [.keyFirst: f_keyFirst, .jumpServers: f_jumpServers, .forwardsInAddHost: f_forwardsInAddHost,
                        .telnet: f_telnet, .serial: f_serial, .environmentTags: f_environmentTags,
-                       .cloudDocker: f_cloudDocker, .deviceFamilies: f_deviceFamilies, .broadcast: f_broadcast])
+                       .cloudDocker: f_cloudDocker, .deviceFamilies: f_deviceFamilies, .broadcast: f_broadcast,
+                       .workspaces: f_workspaces])
     }
 
     private var edited: [OptimizationPlan.Role: OptimizationPlan.Settings] { OptimizationPlan.loadBuiltIns(builtInsData) }
@@ -385,5 +392,6 @@ struct OptimizationSettingsView: View {
         f_keyFirst = on(.keyFirst); f_jumpServers = on(.jumpServers); f_forwardsInAddHost = on(.forwardsInAddHost)
         f_telnet = on(.telnet); f_serial = on(.serial); f_environmentTags = on(.environmentTags)
         f_cloudDocker = on(.cloudDocker); f_deviceFamilies = on(.deviceFamilies); f_broadcast = on(.broadcast)
+        f_workspaces = on(.workspaces)
     }
 }

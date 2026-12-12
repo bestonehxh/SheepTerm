@@ -160,7 +160,7 @@ struct SheepLockBadge: View {
                     Circle()
                         .fill(Color(red: 0.11, green: 0.12, blue: 0.16))
                         .frame(width: 22, height: 22)
-                        .overlay(Circle().stroke(Color.white.opacity(0.25), lineWidth: 1))
+                        .overlay(Circle().stroke(Theme.ink.opacity(0.25), lineWidth: 1))
                     Image(systemName: symbol)
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(danger ? Color(nsColor: SheepAlert.destructiveRed) : Color(red: 0.99, green: 0.85, blue: 0.45))

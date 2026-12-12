@@ -5,9 +5,10 @@ import SheepVTRender
 import SwiftUI
 
 /// AI panel state (ARCHITECTURE.md "AI panel"). One conversation per
-/// terminal session, in memory only — a closed session drops its
-/// conversation, and nothing here is written to disk (the vendor CLI keeps
-/// its own transcript, as it does for any use of it).
+/// terminal session — a closed session drops it from the panel. Since
+/// 6.2 (12) each chat is also saved to the local history after every turn
+/// (`AIHistory`, Settings ▸ AI ▸ Keep chat history) and can be reopened from
+/// the header's History button; the vendor CLI keeps its own transcript too.
 ///
 /// The AI only SUGGESTS: the one way text reaches a session is the user's
 /// "Paste into Tab", through the normal paste path (Safe Paste applies) and
@@ -71,6 +72,9 @@ final class AIPanelModel: ObservableObject {
     /// observe this so both stay in step).
     @Published private(set) var models: [AIProvider: String] = [:]
     @Published private(set) var checking = false
+    /// The History list (loaded off main when it opens).
+    @Published private(set) var history: [AIHistoryEntry] = []
+    let historyStore = AIHistoryStore(directory: AIHistoryStore.defaultDirectory())
 
     private var runs = AIRunBook<AIProcessRun>()
     private var deltas = AIDeltaBuffer()
@@ -160,6 +164,58 @@ final class AIPanelModel: ObservableObject {
         deltas.drop(session)
         let provider = conversation(for: session).provider
         conversations[session] = AIConversation(provider: provider)
+    }
+
+    // MARK: History
+
+    var keepsHistory: Bool { AIHistory.isKeeping(.standard) }
+
+    /// The tab's title, as the History list shows where a chat began.
+    private func hostLabel(for session: UUID) -> String {
+        AppModel.shared.tabs.first(where: { $0.id == session })?.title ?? ""
+    }
+
+    private func saveHistory(_ session: UUID) {
+        guard keepsHistory, var c = conversations[session] else { return }
+        if c.historyCreated == nil || c.historyHost == nil {
+            c.historyCreated = c.historyCreated ?? Date()
+            c.historyHost = c.historyHost ?? hostLabel(for: session)
+            conversations[session] = c
+        }
+        guard let record = AIHistory.record(from: c, host: hostLabel(for: session), now: Date()) else { return }
+        historyStore.save(record)
+    }
+
+    func reloadHistory() {
+        historyStore.list { entries in AIPanelModel.shared.history = entries }
+    }
+
+    /// A saved chat into this tab's panel (the chat it replaces is already
+    /// saved). Not while a turn is running.
+    func openHistory(_ id: UUID, in session: UUID) {
+        guard !conversation(for: session).running else { NSSound.beep(); return }
+        historyStore.load(id) { record in
+            let model = AIPanelModel.shared
+            guard let record, AppModel.shared.tabs.contains(where: { $0.id == session }),
+                  !model.conversation(for: session).running else { NSSound.beep(); return }
+            model.runs.remove(session)?.cancel()
+            model.deltas.drop(session)
+            model.conversations[session] = AIHistory.conversation(from: record, replacing: model.conversation(for: session))
+        }
+    }
+
+    /// Delete = gone: a tab showing that chat starts a new one, so the next
+    /// turn cannot write it back.
+    func deleteHistory(_ id: UUID) {
+        for (session, c) in conversations where c.historyID == id { newChat(for: session) }
+        history.removeAll { $0.id == id }
+        historyStore.delete(id) { AIPanelModel.shared.reloadHistory() }
+    }
+
+    func deleteAllHistory() {
+        for (session, c) in conversations where c.historyCreated != nil { newChat(for: session) }
+        history = []
+        historyStore.deleteAll { AIPanelModel.shared.reloadHistory() }
     }
 
     /// A different provider starts a new conversation: the other CLI has
@@ -303,10 +359,11 @@ final class AIPanelModel: ObservableObject {
         let images = c.pendingImages
         let context = context(for: session)
         let system = AIPromptBuilder.systemPrompt(family: context.family, sessionKind: context.kind)
-        let user = AIPromptBuilder.userPrompt(question: question, attachments: attachments,
-                                              imageNames: images.map(\.name))
+        let user = (c.historyContext ?? "") + AIPromptBuilder.userPrompt(question: question, attachments: attachments,
+                                                                         imageNames: images.map(\.name))
         let turn = UUID()
         update(session) {
+            $0.historyContext = nil
             $0.turn = turn
             $0.messages.append(AIMessage(role: .user, text: question.trimmingCharacters(in: .whitespacesAndNewlines),
                                          provider: provider, attachments: attachments, images: images))
@@ -316,6 +373,8 @@ final class AIPanelModel: ObservableObject {
             $0.draft = ""
             $0.running = true
         }
+        // Saved as soon as it is sent: a quit mid-answer keeps the question.
+        saveHistory(session)
         let claudeSession = c.claudeSession.uuidString.lowercased()
         let claudeResume = c.claudeStarted
         let codexThread = c.codexThread
@@ -462,9 +521,17 @@ final class AIPanelModel: ObservableObject {
             status[provider] = newStatus
             if newStatus != .signedIn { verified.remove(provider) }
         }
-        guard conversations[session] != nil else { return }
+        guard let before = conversations[session] else { return }
+        if AIHistory.shouldRetryFresh(before, ending: ending) {
+            let rewound = AIHistory.rewoundForFreshRetry(before)
+            conversations[session] = rewound
+            if canSend(session) { send(for: session); return }
+            conversations[session] = before
+        }
+        defer { saveHistory(session) }
         update(session) { c in
             c.running = false
+            if case .completed = ending { c.resumedFromHistory = false }
             guard let last = c.messages.indices.last, c.messages[last].role == .assistant else { return }
             switch ending {
             case .completed:

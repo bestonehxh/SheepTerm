@@ -101,8 +101,12 @@ final class PaneTreeView: NSView {
     /// The same 5 pt between the cards and the tree's edges (variant C's
     /// cards met the window sides).
     static let outerMargin: CGFloat = PaneVeil.D3.margin
-    /// Behind the cards: near-black #060708, darker than any terminal theme.
-    static let backdrop = NSColor(srgbRed: 6 / 255, green: 7 / 255, blue: 8 / 255, alpha: 1)
+    /// Behind the cards: near-black #060708, darker than any terminal theme;
+    /// behind light-theme cards a grey a step below them (6.2 (10)).
+    static var backdrop: NSColor {
+        Theme.currentTerminalTheme.isLight ? Theme.nsColor(0xCDD1D8)
+            : NSColor(srgbRed: 6 / 255, green: 7 / 255, blue: 8 / 255, alpha: 1)
+    }
 
     /// Where the panes go inside a tree of `size`: the tree minus its margin
     /// (`PaneVeil.margin` — Terminal.app's round a lone / zoomed terminal,
@@ -149,9 +153,13 @@ final class PaneTreeView: NSView {
         registerForDraggedTypes([.string])
         NotificationCenter.default.addObserver(self, selector: #selector(veilChanged),
                                                name: ConnectionOverlayView.veilDidChange, object: nil)
+        // The backdrop and the cards are the terminal theme's colours.
+        NotificationCenter.default.addObserver(self, selector: #selector(themeChanged),
+                                               name: Theme.terminalThemeDidChange, object: nil)
     }
 
     @objc private func veilChanged() { layoutVeil() }
+    @objc private func themeChanged() { needsLayout = true }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
@@ -732,12 +740,22 @@ final class PaneLeafView: NSView {
     /// pane is the bare terminal as before.
     static let cornerRadius: CGFloat = PaneVeil.D3.cornerRadius
     static let borderWidth: CGFloat = PaneVeil.D3.border
-    static let borderColor = NSColor.white.withAlphaComponent(0.09)
+    static let borderColor = Theme.inkNS(0.09)
     static var focusedBorderColor: NSColor { NSColor(Theme.accent).withAlphaComponent(0.6) }
 
     func updateCard() {
         wantsLayer = true
         guard let layer else { return }
+        // The pane is the terminal's ground: its header chip, the
+        // connection card on it, every label, read light or dark the way the
+        // TERMINAL theme is, not the app (a dark theme in a light app, or the
+        // other way round, 6.2 (10)).
+        let terminalAppearance = NSAppearance(named: Theme.currentTerminalTheme.isLight ? .aqua : .darkAqua)
+        if appearance?.name != terminalAppearance?.name { appearance = terminalAppearance }
+        effectiveAppearance.performAsCurrentDrawingAppearance { self.paintCard(layer) }
+    }
+
+    private func paintCard(_ layer: CALayer) {
         if showsHeader {
             layer.cornerRadius = Self.cornerRadius
             layer.masksToBounds = true
@@ -808,10 +826,10 @@ final class PaneHeaderView: NSView, NSDraggingSource {
     static let chipLeading: CGFloat = 6
     static let chipPadding: CGFloat = 9
     static let dotGap: CGFloat = 6
-    static let chipFill = NSColor.white.withAlphaComponent(ChipHover.headerRestingOpacity)
+    static let chipFill = Theme.inkNS(ChipHover.headerRestingOpacity)
     /// Under the pointer (6.0 (14)): the chip lights up, the × gets the tab
     /// chip's round disc (`ChipHover`, shared with the tab strip).
-    static let hoverChipFill = NSColor.white.withAlphaComponent(ChipHover.headerChipOpacity)
+    static let hoverChipFill = Theme.inkNS(ChipHover.headerChipOpacity)
     static let closeDiscFill = NSColor.labelColor.withAlphaComponent(ChipHover.closeDiscOpacity)
     static var focusedChipFill: NSColor { NSColor(Theme.accent).withAlphaComponent(0.2) }
     /// The session whose header is being dragged right now (the tab strip
@@ -1138,7 +1156,7 @@ final class PaneHeaderView: NSView, NSDraggingSource {
             let chip = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
             fill.setFill()
             chip.fill()
-            NSColor.white.withAlphaComponent(0.18).setStroke()
+            Theme.inkNS(0.18).setStroke()
             chip.lineWidth = 1
             chip.stroke()
             let markX: CGFloat = 10

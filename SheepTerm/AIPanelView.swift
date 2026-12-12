@@ -162,6 +162,7 @@ struct AIPanelView: View {
             .fixedSize()
             .accessibilityLabel("Model")
             Spacer()
+            AIHistoryButton(session: session, running: conversation.running, current: conversation.historyID)
             Button {
                 ai.newChat(for: session)
             } label: {
@@ -170,9 +171,136 @@ struct AIPanelView: View {
             }
             .buttonStyle(ChromeIconButtonStyle())
             .accessibilityLabel("New Chat")
+            .help("New Chat")
         }
         .padding(.horizontal, 10)
         .frame(height: 30)
+    }
+}
+
+// MARK: - History
+
+/// The header's History button: a popover listing saved chats, newest
+/// first. Click = reopen in this tab; right-click = Delete; Delete All… at
+/// the foot, behind a confirmation.
+struct AIHistoryButton: View {
+    let session: UUID
+    let running: Bool
+    let current: UUID
+    @ObservedObject private var ai = AIPanelModel.shared
+    @State private var shown = false
+
+    var body: some View {
+        Button {
+            ai.reloadHistory()
+            shown.toggle()
+        } label: {
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.system(size: 12))
+        }
+        .buttonStyle(ChromeIconButtonStyle())
+        .accessibilityLabel("History")
+        .help("History")
+        .popover(isPresented: $shown, arrowEdge: .bottom) {
+            AIHistoryList(session: session, running: running, current: current) { shown = false }
+        }
+    }
+}
+
+struct AIHistoryList: View {
+    let session: UUID
+    let running: Bool
+    let current: UUID
+    let close: () -> Void
+    @ObservedObject private var ai = AIPanelModel.shared
+    @State private var confirmAll = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if ai.history.isEmpty {
+                Image(systemName: "clock")
+                    .font(.system(size: 20, weight: .light))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 90)
+                    .accessibilityLabel("No saved chats")
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 1) {
+                        ForEach(ai.history) { entry in
+                            AIHistoryRow(entry: entry, isCurrent: entry.id == current, disabled: running) {
+                                ai.openHistory(entry.id, in: session)
+                                close()
+                            }
+                            .contextMenu {
+                                Button("Delete", role: .destructive) { ai.deleteHistory(entry.id) }
+                            }
+                        }
+                    }
+                    .padding(6)
+                }
+                // A ScrollView in a popover has no height of its own: size it
+                // to the rows, up to about eight.
+                .frame(height: min(CGFloat(ai.history.count) * 43 + 12, 360))
+                Divider()
+                HStack {
+                    Spacer()
+                    Button("Delete All…", role: .destructive) { confirmAll = true }
+                        .buttonStyle(.borderless)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+            }
+        }
+        .frame(width: 300)
+        .alert("Delete all saved chats?", isPresented: $confirmAll) {
+            Button("Delete All", role: .destructive) { ai.deleteAllHistory() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This can't be undone.")
+        }
+    }
+}
+
+private struct AIHistoryRow: View {
+    let entry: AIHistoryEntry
+    let isCurrent: Bool
+    let disabled: Bool
+    let open: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: open) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(entry.title)
+                    .font(.system(size: 12))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                HStack(spacing: 4) {
+                    Text(entry.provider.label)
+                    if !entry.host.isEmpty {
+                        Text("·")
+                        Text(entry.host).lineLimit(1).truncationMode(.middle)
+                    }
+                    Spacer(minLength: 4)
+                    Text(entry.updated, format: .relative(presentation: .named))
+                }
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .background {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(isCurrent ? Color.accentColor.opacity(0.18) : (hover ? Color.primary.opacity(0.07) : .clear))
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .onHover { hover = $0 }
     }
 }
 

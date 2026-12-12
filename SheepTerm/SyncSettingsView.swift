@@ -208,13 +208,15 @@ struct SyncSettingsSection: View {
     }
 }
 
-/// The account control at the left of the sidebar's bottom bar: a "Sign In"
+/// The account control at the left of the sidebar's bottom bar: a "Sign In" (or "Local", 6.2 (10))
 /// button while signed out, the user's round avatar once signed in (Google
 /// photo, a figure, or a picture of their own — `SyncAvatar`). A click opens
 /// the account card (`AccountCardPanel`) just above it.
 struct SyncAccountButton: View {
     private let engine = SheepTermSync.shared.engine
     @ObservedObject private var avatar = SyncAvatar.shared
+    /// Use Locally on the card (6.2 (10)): the button says Local, not Sign In.
+    @AppStorage(SyncLocalChoice.key) private var useLocally = false
     /// The button's NSView, so the card can sit exactly above it.
     @State private var anchor = AnchorBox()
 
@@ -238,12 +240,12 @@ struct SyncAccountButton: View {
                         if engine.phase == .signingIn {
                             ProgressView().controlSize(.mini)
                         } else {
-                            Image(systemName: "person.crop.circle")
+                            Image(systemName: isLocal ? "laptopcomputer" : "person.crop.circle")
                                 .font(.system(size: 14, weight: .regular))
                         }
                     }
                     .frame(width: 16, height: 16)
-                    Text("Sign In")
+                    Text(isLocal ? "Local" : "Sign In")
                         .font(.system(size: 12, weight: .medium))
                         .lineLimit(1)
                 }
@@ -253,7 +255,7 @@ struct SyncAccountButton: View {
         // The bar's icon box (`ChromeIconBox`); Sign In is as wide as its words.
         .buttonStyle(ChromeIconButtonStyle(width: signedIn ? 26 : nil))
         .help(helpText)
-        .accessibilityLabel(signedIn ? "Sync account" : "Sign in to Sync")
+        .accessibilityLabel(signedIn ? "Sync account" : isLocal ? "Local, not synced" : "Sign in to Sync")
         .accessibilityValue(signedIn ? helpText : "")
         .background(AnchorReader(box: anchor))
         .task(id: engine.accountPicture) { await avatar.fetchGooglePhoto(engine.accountPicture) }
@@ -266,9 +268,15 @@ struct SyncAccountButton: View {
         }
     }
 
+    /// Signed out by choice (signing in shows the spinner, not Local).
+    private var isLocal: Bool {
+        engine.phase == .signedOut && SyncLocalChoice.label(signedIn: false, useLocally: useLocally) == .local
+    }
+
     private var helpText: String {
         switch engine.phase {
         case .notConfigured: return String(localized: "Sync is not available in this build")
+        case .signedOut where isLocal: return String(localized: "Not synced — everything stays on this Mac. Click to sign in.")
         case .signedOut: return String(localized: "Sign in with Google to sync hosts and passwords across your Macs")
         case .signingIn: return String(localized: "Signing in…")
         case .checkingVault: return String(localized: "Sync: checking Google Drive…")
@@ -434,6 +442,7 @@ final class SyncAvatar: ObservableObject {
 struct SyncAccountPanel: View {
     private let engine = SheepTermSync.shared.engine
     @State private var editingPicture = false
+    @AppStorage(SyncLocalChoice.key) private var useLocally = false
 
     private var signedIn: Bool {
         switch engine.phase {
@@ -517,6 +526,19 @@ struct SyncAccountPanel: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .padding(.top, 4)
+                // 6.2 (10): no Sync, on purpose — the button then says Local.
+                if !useLocally {
+                    Button {
+                        useLocally = true
+                        AccountCardPanel.shared.close()
+                    } label: {
+                        Text("Use Locally")
+                            .font(.system(size: 13))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.large)
+                    .help("Keep everything on this Mac, without Sync. You can sign in later from here.")
+                }
             }
             if let error = engine.lastError {
                 Text(error)
@@ -592,7 +614,7 @@ struct SyncAvatarView: View {
             picture
                 .frame(width: size, height: size)
                 .clipShape(Circle())
-                .overlay(Circle().stroke(Color.white.opacity(0.15), lineWidth: 0.5))
+                .overlay(Circle().stroke(Theme.ink.opacity(0.15), lineWidth: 0.5))
             if state == .syncing {
                 TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
                     let turn = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.2) / 1.2
@@ -885,14 +907,13 @@ private struct AccountCard: View {
         SyncAccountPanel()
             .padding(.bottom, Self.tail)
             .background(.regularMaterial, in: shape)
-            .overlay(shape.stroke(Color.white.opacity(0.12), lineWidth: 1))
+            .overlay(shape.stroke(Theme.ink.opacity(0.12), lineWidth: 1))
             .compositingGroup()
             .shadow(color: .black.opacity(0.35), radius: 12, y: 3)
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { onHeight($0) }
             .padding(.horizontal, Self.margin)
             // Pinned to the bottom: a taller card grows upward only.
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-            .preferredColorScheme(.dark)
     }
 }
 

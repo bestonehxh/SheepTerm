@@ -45,6 +45,8 @@ struct TabStripView: View {
     @State private var chipOverPanes = false
     /// Bumped on every strip-width change; only the last one reveals.
     @State private var widthSettle = 0
+    /// The strip's own width: the chips plus the empty bar after them fill it.
+    @State private var stripWidth: CGFloat = 0
 
     private static let chipSpacing: CGFloat = 4
     /// How far the chips past a drop gap slide to make room for the ghost.
@@ -72,6 +74,7 @@ struct TabStripView: View {
             // window's own border, so centring in the FRAME lands one point
             // above the row the eye actually reads — the one the traffic
             // lights sit on. Measured against them, not against the frame.
+            HStack(spacing: 0) {
             HStack(spacing: Self.chipSpacing) {
                 // Home (6.0 (40), the user's pick C): always the first chip,
                 // icon only, no ×; selected while Home is what is shown.
@@ -157,6 +160,13 @@ struct TabStripView: View {
             .onPreferenceChange(TabChipFrames.self) { chipFrames = $0 }
             .frame(maxHeight: .infinity)
             .padding(.top, compensateWindowBorder ? 2 : 0)
+            // The strip past the last chip is empty top bar: a double-click
+            // there zooms the window (6.2 (10)). Outside the chips' HStack, so
+            // the window still drags from it (NonWindowDraggingArea is the
+            // chips' background only).
+            TitleBarDoubleClickArea()
+            }
+            .frame(minWidth: stripWidth, alignment: .leading)
         }
         // Fill the top bar's height rather than a fixed 24, so the chips are
         // centred against the buttons either side of them instead of against
@@ -168,7 +178,8 @@ struct TabStripView: View {
         // still wide — scrolling then left the tab 12 pt short (measured) —
         // so wait for the last change to settle; a live resize scrolls once,
         // when it stops.
-        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { _ in
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
+            stripWidth = width
             widthSettle += 1
             let mine = widthSettle
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
@@ -752,10 +763,10 @@ private struct StripDropGhostChip: View {
         }
         .padding(.horizontal, 10)
         .frame(width: TabChipMetrics.dragSize.width, height: TabChipMetrics.dragSize.height)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.14)))
-        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(0.22), lineWidth: 0.5))
-        .shadow(color: Color.white.opacity(reduceMotion ? 0.6 : (glowUp ? 0.7 : 0.2)), radius: 6)
-        .foregroundStyle(Color.white)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Theme.ink.opacity(0.14)))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.ink.opacity(0.22), lineWidth: 0.5))
+        .shadow(color: Theme.ink.opacity(reduceMotion ? 0.6 : (glowUp ? 0.7 : 0.2)), radius: 6)
+        .foregroundStyle(Theme.tabText)
         .onAppear {
             guard !reduceMotion else { return }
             withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) { glowUp = true }

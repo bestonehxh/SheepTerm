@@ -284,8 +284,19 @@ nonisolated struct WorkspacePlan: Codable, Equatable, Sendable {
     static let selectionKey = "selectedWorkspace"
     static let allValue = "all"
 
-    /// The selection a stored value stands for: nil = All Workspaces.
-    func selection(_ stored: String?) -> UUID? {
+    /// Whether Workspaces is on (Settings ▸ Optimization, 6.2 (11)). Off =
+    /// every group in one list, as if there were none: `selection` is All.
+    /// Nothing stored is touched — the plan and `selectionKey` stay, so
+    /// turning it back on gives the same split and the same workspace.
+    static func isEnabled(_ defaults: UserDefaults = .standard) -> Bool {
+        OptimizationPlan.Feature.isOn(.workspaces, in: defaults)
+    }
+
+    /// The selection a stored value stands for: nil = All Workspaces —
+    /// always, while Workspaces is off (`enabled`; every caller says, so
+    /// none can forget the switch).
+    func selection(_ stored: String?, enabled: Bool) -> UUID? {
+        guard enabled else { return nil }
         if stored == Self.allValue { return nil }
         guard let id = stored.flatMap(UUID.init(uuidString:)), workspaces.contains(where: { $0.id == id }) else { return Self.defaultID }
         return id
@@ -396,7 +407,8 @@ nonisolated struct WorkspacePlan: Codable, Equatable, Sendable {
         // group with no entry is General's — but one that was a root before
         // may still have its old entry (entries are kept), and would jump
         // back to that workspace; assigning General clears it.
-        guard let shown = current.selection(defaults.string(forKey: WorkspacePlan.selectionKey)) else { return }
+        guard let shown = current.selection(defaults.string(forKey: WorkspacePlan.selectionKey),
+                                            enabled: WorkspacePlan.isEnabled(defaults)) else { return }
         update(defaults) { plan in
             let was = plan
             for id in made { plan.assign(root: id, to: shown) }

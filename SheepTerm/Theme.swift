@@ -9,6 +9,9 @@ struct TerminalTheme: Identifiable {
     let background: UInt32
     let foreground: UInt32
     let ansi: [UInt32]
+
+    /// A light background (dark text on it): SheepTerm Light, Solarized Light.
+    var isLight: Bool { TerminalPalette.luminance(background) > 0.5 }
 }
 
 enum Theme {
@@ -171,47 +174,91 @@ enum Theme {
             ?? NSFont.monospacedSystemFont(ofSize: size, weight: weight.nsWeight)
     }
 
+    /// The theme on screen: a named one as picked, Automatic by the app's
+    /// light/dark (6.2 (10)).
     static var currentTerminalTheme: TerminalTheme {
-        let id = UserDefaults.standard.string(forKey: "terminalTheme") ?? "sheepterm"
-        return terminalThemes.first { $0.id == id } ?? terminalThemes[0]
+        let palette = TerminalPalette.resolve(id: UserDefaults.standard.string(forKey: "terminalTheme"), dark: appIsDark)
+        return terminalThemes.first { $0.id == palette.id } ?? terminalThemes[0]
+    }
+
+    /// Posted after a terminal theme (or the light/dark that Automatic
+    /// follows) was applied to the open terminals.
+    static let terminalThemeDidChange = Notification.Name("SheepTerm.terminalThemeDidChange")
+
+    /// The app shows dark now (Settings ▸ Appearance, System = the Mac's).
+    static var appIsDark: Bool {
+        let appearance = NSApp?.effectiveAppearance ?? NSAppearance.currentDrawing()
+        return appearance.bestMatch(from: [.darkAqua, .aqua]) != .aqua
+    }
+
+    /// For the DEBUG renderers' off-screen windows, which are not always
+    /// given an appearance by NSApp in time: the one the app shows.
+    static var renderAppearance: NSAppearance? {
+        NSAppearance(named: appIsDark ? .darkAqua : .aqua)
     }
 
     static var termBackgroundNS: NSColor { nsColor(currentTerminalTheme.background) }
     static var termBackground: SwiftUI.Color { SwiftUI.Color(nsColor: termBackgroundNS) }
 
     // MARK: Chrome — the terminal follows its theme; the chrome (top bar,
-    // sidebar, status bar) is DARK, full stop (4.0 (5)).
+    // sidebar, status bar) follows Settings ▸ General ▸ Appearance.
     //
-    // These were `dynamicColor(light:dark:)` pairs. The light halves went
-    // with the Appearance menu: every one of them was a second design that
-    // nobody used and nobody measured, while the dark values are the ones
-    // the terminal themes, the glass materials and every 10 pt secondary
-    // caption were checked against.
+    // Dark only from 4.0 (5) to 6.2 (9); the light halves came back in
+    // 6.2 (10) (a user request) as pairs, each light value checked against
+    // the light chrome the way the dark ones were against the dark: text
+    // ≥ 4.5, dim captions ≥ 4.5 on the chrome. The dark values are the
+    // ones every build before used, unchanged.
 
-    static let chrome = nsColorValue(0x1C1F26)
-    static let chromeLine = nsColorValue(0x2E323B)
+    static let chrome = pair(light: 0xECEEF1, dark: 0x1C1F26)
+    static let chromeLine = pair(light: 0xD3D7DD, dark: 0x2E323B)
     /// Opaque fill for controls that sit on a glass chrome surface.
-    static let controlFill = nsColorValue(0x30343D)
-    static let tabActive = nsColorValue(0x15171C)
-    static let tabText = nsColorValue(0xFFFFFF)
+    static let controlFill = pair(light: 0xFFFFFF, dark: 0x30343D)
+    static let tabActive = pair(light: 0xFFFFFF, dark: 0x15171C)
+    static let tabText = pair(light: 0x1E2128, dark: 0xFFFFFF)
     /// 888E9B since 5.0 (17) (was 7D8492: 4.4 on the chrome, 3.3 on a control) — 5.0 / 3.8 now.
-    static let dimText = nsColorValue(0x888E9B)
-    static let accent = nsColorValue(0x5AA5D6)
-    static let ok = nsColorValue(0x7DD98C)
-    static let warn = nsColorValue(0xFEBC2E)
+    /// Light: 5E6572 — 5.2 on the light chrome, 5.9 on white.
+    static let dimText = pair(light: 0x5E6572, dark: 0x888E9B)
+    static let accent = pair(light: 0x2A73B0, dark: 0x5AA5D6)
+    static let ok = pair(light: 0x1E7D32, dark: 0x7DD98C)
+    static let warn = pair(light: 0x9A6500, dark: 0xFEBC2E)
     /// Web hosts / web tabs (5.0 web tabs): their own hue beside SSH's
     /// accent blue and serial's amber, so a globe pill never reads as SSH.
     /// Slightly lighter than `accent` (luminance 0.37 vs 0.34) — not used for
     /// any other meaning in the app's own UI.
-    static let web = nsColorValue(0xB392F0)
+    static let web = pair(light: 0x7445C8, dark: 0xB392F0)
     /// Every red in the app's own UI — error lines, trash buttons, a dropped
     /// session's dot — is the popups' soft red (the user, 2026-10-09: one
     /// tone family, not SwiftUI's saturated `.red`).
     static let destructive = SwiftUI.Color(nsColor: SheepAlert.destructiveRed)
 
-    private static func nsColorValue(_ hex: UInt32) -> SwiftUI.Color {
-        SwiftUI.Color(nsColor: nsColor(hex))
+    /// One colour for light and one for dark, picked by the appearance the
+    /// colour is drawn in (a view's, so a sheet and its window agree).
+    static func pair(light: UInt32, dark: UInt32) -> SwiftUI.Color {
+        SwiftUI.Color(nsColor: pairNS(light: light, dark: dark))
     }
+
+    static func pairNS(light: UInt32, dark: UInt32) -> NSColor {
+        let lightColor = nsColor(light), darkColor = nsColor(dark)
+        return NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .aqua ? lightColor : darkColor
+        }
+    }
+
+    /// White on the dark chrome, black on the light: the hover washes,
+    /// hairlines and faint fills that were `Theme.ink.opacity(x)`.
+    static let ink = pair(light: 0x000000, dark: 0xFFFFFF)
+    static let inkNS = pairNS(light: 0x000000, dark: 0xFFFFFF)
+    /// `inkNS` at an alpha, still resolved per appearance (for AppKit fills).
+    static func inkNS(_ alpha: CGFloat) -> NSColor {
+        NSColor(name: nil) { appearance in
+            (appearance.bestMatch(from: [.darkAqua, .aqua]) == .aqua ? NSColor.black : NSColor.white).withAlphaComponent(alpha)
+        }
+    }
+    /// A sunken well (a command preview, a code box): black at 25 % on the
+    /// dark chrome, a light grey on the light one.
+    static let well = SwiftUI.Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .aqua ? NSColor.black.withAlphaComponent(0.05) : NSColor.black.withAlphaComponent(0.25)
+    })
 
     static func apply(to terminalView: TerminalView) {
         let theme = currentTerminalTheme
@@ -276,4 +323,14 @@ enum Theme {
         )
     }
 
+}
+
+extension NSView {
+    /// Runs `body` with this view's appearance as the drawing one, so a
+    /// dynamic colour's `.cgColor` resolves light or dark the way this view
+    /// shows (a layer colour is a plain CGColor and does not follow by
+    /// itself: set it again from `viewDidChangeEffectiveAppearance`).
+    func resolvingColors(_ body: () -> Void) {
+        effectiveAppearance.performAsCurrentDrawingAppearance(body)
+    }
 }

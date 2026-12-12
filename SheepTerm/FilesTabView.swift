@@ -463,7 +463,7 @@ struct EditablePathField: View {
             // The header keeps its look (the owner: the design is right): a
             // field only shows while hovered or typed in.
             .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.black.opacity(focused ? 0.3 : hovering ? 0.15 : 0)))
+                .fill(Theme.well.opacity(focused ? 1 : hovering ? 0.5 : 0)))
             .overlay {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .strokeBorder(focused ? Theme.accent.opacity(0.7) : Color.clear, lineWidth: 1)

@@ -160,11 +160,12 @@ struct SidebarSlot: View {
     @ObservedObject var store: HostStore
     @AppStorage(WorkspacePlan.storageKey) private var workspaceData: Data?
     @AppStorage(WorkspacePlan.selectionKey) private var selectedWorkspace = ""
+    @AppStorage(OptimizationPlan.Feature.workspaces.key) private var workspacesOn = OptimizationPlan.Feature.workspaces.defaultOn
 
     private var levels: Int {
         let plan = WorkspacePlan.load(workspaceData)
         let tree = store.groupIndex
-        return plan.levels(shown: plan.visibleRoots(plan.selection(selectedWorkspace), index: tree), index: tree)
+        return plan.levels(shown: plan.visibleRoots(plan.selection(selectedWorkspace, enabled: workspacesOn), index: tree), index: tree)
     }
 
     var body: some View {
@@ -503,7 +504,10 @@ struct TopBarView: View {
         .padding(.top, isFullScreen ? 0 : 2)
         .frame(height: 30)
         .background {
+            // A double-click on the empty bar zooms (or minimizes) the window
+            // the way the system's title bar does (6.2 (10), a user report).
             ChromeBackground(zone: .topBar).gesture(WindowDragGesture())
+                .simultaneousGesture(TapGesture(count: 2).onEnded { TitleBarDoubleClick.perform() })
         }
         // A right-click anywhere on the bar that has no menu of its own —
         // the empty strip, the icons — is the ＋ menu at the pointer (6.1

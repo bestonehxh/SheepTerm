@@ -941,7 +941,7 @@ struct StageTrack: View {
             ForEach(nodes.indices, id: \.self) { segment($0) }
         }
         .padding(3)
-        .background(Capsule().fill(Color.white.opacity(0.06)))
+        .background(Capsule().fill(Theme.ink.opacity(0.06)))
         .frame(maxWidth: .infinity)
     }
 
@@ -950,7 +950,7 @@ struct StageTrack: View {
         let isCurrent = index == current
         let fill: Color = isCurrent ? (failed ? Color(nsColor: SheepAlert.destructiveRed) : Self.frost)
             : index < current ? Self.frost.opacity(0.45) : .clear
-        let glow: Color = isCurrent ? (failed ? Color(nsColor: SheepAlert.destructiveRed).opacity(0.45) : Color.white.opacity(0.25)) : .clear
+        let glow: Color = isCurrent ? (failed ? Color(nsColor: SheepAlert.destructiveRed).opacity(0.45) : Theme.ink.opacity(0.25)) : .clear
         // 6.1 (12), the owner: "ทำไมรูปทรงไม่กลมเหมือนกันและขนาดไม่เท่ากัน" — every
         // glyph is fitted into one box (`glyph`), and a stage without its label
         // is a circle of one size (`dot`), whatever the symbol's own width.
@@ -1183,7 +1183,7 @@ enum ConnectionCardGallery {
         }
         let window = NSWindow(contentRect: NSRect(x: 40, y: 40, width: frame.width, height: frame.height),
                               styleMask: .borderless, backing: .buffered, defer: false)
-        window.appearance = NSAppearance(named: .darkAqua)
+        window.appearance = Theme.renderAppearance
         window.contentView = root
         window.orderFrontRegardless()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {

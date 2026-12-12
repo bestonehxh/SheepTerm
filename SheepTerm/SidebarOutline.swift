@@ -103,6 +103,8 @@ struct SidebarOutline: NSViewRepresentable {
     var visibleRoots: Set<UUID>? = nil
     /// The workspaces, for a top-level group's "Move to Workspace ▸".
     var workspacePlan = WorkspacePlan()
+    /// Workspaces off (6.2 (11)): no "Move to Workspace ▸".
+    var workspacesOn = true
     /// Moves a top-level group (id) to a workspace (id).
     var onMoveToWorkspace: (UUID, UUID) -> Void = { _, _ in }
     /// "New Workspace…": named in a prompt only SwiftUI can show; the group
@@ -340,9 +342,9 @@ final class SidebarRowView: NSTableRowView {
     /// opened flashes stronger still. The selected row's text is brightened
     /// by its cell (`SidebarRowHighlight`).
     static func boxColor(selected: Bool, activated: Bool, hovering: Bool) -> NSColor? {
-        if activated { return NSColor.white.withAlphaComponent(0.22) }
-        if selected { return NSColor.white.withAlphaComponent(0.14) }
-        return hovering ? NSColor.white.withAlphaComponent(0.06) : nil
+        if activated { return Theme.inkNS(0.22) }
+        if selected { return Theme.inkNS(0.14) }
+        return hovering ? Theme.inkNS(0.06) : nil
     }
 
     override var isSelected: Bool {
@@ -553,8 +555,8 @@ final class SidebarHostCell: NSView, SidebarRowHighlight {
 
     func setRowSelected(_ selected: Bool) {
         rowSelected = selected
-        name.textColor = selected ? .white : .labelColor
-        detail.textColor = selected ? NSColor.white.withAlphaComponent(0.72) : .secondaryLabelColor
+        name.textColor = selected ? Theme.inkNS : .labelColor
+        detail.textColor = selected ? Theme.inkNS(0.72) : .secondaryLabelColor
     }
 
     func configure(badge text: String, color: NSColor, name title: String, detail subtitle: String?,
@@ -675,9 +677,9 @@ final class SidebarFolderCell: NSView, SidebarRowHighlight, SidebarLevelBarCell 
 
     func setRowSelected(_ selected: Bool) {
         rowSelected = selected
-        title.textColor = selected ? .white : Self.nameColor
-        count.textColor = selected ? NSColor.white.withAlphaComponent(0.6) : .tertiaryLabelColor
-        arrow.contentTintColor = selected ? NSColor.white.withAlphaComponent(0.8) : .secondaryLabelColor
+        title.textColor = selected ? Theme.inkNS : Self.nameColor
+        count.textColor = selected ? Theme.inkNS(0.6) : .tertiaryLabelColor
+        arrow.contentTintColor = selected ? Theme.inkNS(0.8) : .secondaryLabelColor
     }
 
     static let nameColor = NSColor.labelColor.withAlphaComponent(0.82)
@@ -760,8 +762,8 @@ final class SidebarLabelCell: NSView, SidebarRowHighlight, SidebarLevelBarCell {
 
     func setRowSelected(_ selected: Bool) {
         rowSelected = selected
-        title.textColor = selected ? .white : (quiet ? .secondaryLabelColor : .labelColor)
-        count.textColor = selected ? NSColor.white.withAlphaComponent(0.6) : .tertiaryLabelColor
+        title.textColor = selected ? Theme.inkNS : (quiet ? .secondaryLabelColor : .labelColor)
+        count.textColor = selected ? Theme.inkNS(0.6) : .tertiaryLabelColor
     }
 
     func configure(title text: String, count number: Int?, quiet: Bool = false) {
@@ -1787,7 +1789,7 @@ final class SidebarOutlineCoordinator: NSObject, NSOutlineViewDataSource, NSOutl
             add(menu, String(localized: "Rename Group…")) { [weak self] in self?.parent.onRenameGroup(group) }
             if let move = groupMoveSubmenu(for: [group.id]) { menu.addItem(move) }
             if group.parentID == nil {
-                menu.addItem(workspaceSubmenu(for: group.id))
+                if parent.workspacesOn { menu.addItem(workspaceSubmenu(for: group.id)) }
                 add(menu, String(localized: "Reorder Groups…")) { [weak self] in self?.parent.onReorderGroups() }
             }
             menu.addItem(.separator())

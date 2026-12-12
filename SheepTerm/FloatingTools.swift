@@ -186,7 +186,7 @@ struct StopwatchCard: View {
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(Self.color(Stopwatch.tone(note)))
                             .padding(.horizontal, 6).frame(height: 18)
-                            .background(Capsule().fill(Color.white.opacity(0.06)))
+                            .background(Capsule().fill(Theme.ink.opacity(0.06)))
                             .disabled(!watch.hasStarted)
                             .help(String(localized: "A lap noted “\(note)”"))
                     }
@@ -268,7 +268,7 @@ struct StopwatchCard: View {
         Button(action: action) {
             Text(title).font(.system(size: 11, weight: .semibold))
                 .padding(.horizontal, 10).frame(height: 22)
-                .background(Capsule().fill(accent ? Theme.accent.opacity(0.25) : Color.white.opacity(0.08)))
+                .background(Capsule().fill(accent ? Theme.accent.opacity(0.25) : Theme.ink.opacity(0.08)))
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)

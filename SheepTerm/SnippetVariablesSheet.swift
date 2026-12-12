@@ -69,7 +69,7 @@ struct SnippetVariablesSheet: View {
                     .padding(8)
             }
             .frame(maxHeight: 120)
-            .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 6))
+            .background(Theme.well, in: RoundedRectangle(cornerRadius: 6))
 
             HStack {
                 Spacer()

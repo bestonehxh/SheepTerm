@@ -100,6 +100,18 @@ public nonisolated struct AIConversation: Equatable, Sendable {
     public var attachMark: AIAttachMark?
     /// A short line under the chips ("No new output since the last attach").
     public var notice: String?
+    /// Chat history (ARCHITECTURE.md §22 "History"): the file this chat is
+    /// saved as, when it began and the tab it began in. A New Chat or a
+    /// provider switch is a new chat, so a new id.
+    public var historyID = UUID()
+    public var historyCreated: Date?
+    public var historyHost: String?
+    /// Reopened from history: the next turn tries the CLI's own resume, and
+    /// if that fails before any answer it is sent once more on a fresh CLI
+    /// session with the earlier turns as context (`AIHistory.shouldRetryFresh`).
+    public var resumedFromHistory = false
+    /// That context, prepended to the next prompt only.
+    public var historyContext: String?
 
     public init(provider: AIProvider) { self.provider = provider }
 

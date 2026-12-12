@@ -111,11 +111,8 @@ struct VisualEffectBackground: NSViewRepresentable {
         view.material = material
         view.blendingMode = .behindWindow
         view.state = .followsWindowActiveState
-        // The app is dark only (4.0 (5)); a visual-effect view takes its
-        // light/dark from the window it lands in, and a sheet or panel that
-        // inherits from somewhere else would come up as LIGHT glass under
-        // dark text.
-        view.appearance = NSAppearance(named: .darkAqua)
+        // Light or dark from the window it lands in, which inherits
+        // Settings ▸ Appearance from NSApp (6.2 (10); dark only before).
         return view
     }
 

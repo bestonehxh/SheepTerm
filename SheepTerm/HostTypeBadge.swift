@@ -19,14 +19,15 @@ extension Theme {
         // sky blue?"): the same pastel weight on the dark sidebar, each hue
         // its own — SSH the app's blue, Cloud a lighter sky, Docker orange,
         // Server mint (This Mac keeps the green), Telnet a quiet slate.
+        // Light (6.2 (10)): each hue deepened to ≥ 4.5:1 on the light sidebar.
         switch type {
         case .ssh: return accent                                   // 5AA5D6 blue
-        case .server: return Color(nsColor: nsColor(0x4FD1B5))     // mint
-        case .docker: return Color(nsColor: nsColor(0xF0A05A))     // orange
-        case .cloud: return Color(nsColor: nsColor(0x7DD3FC))      // sky
+        case .server: return pair(light: 0x0F7F68, dark: 0x4FD1B5)  // mint
+        case .docker: return pair(light: 0xB25A0E, dark: 0xF0A05A)  // orange
+        case .cloud: return pair(light: 0x1673A8, dark: 0x7DD3FC)   // sky
         case .serial: return warn                                  // amber
-        case .telnet: return Color(nsColor: nsColor(0xA3AEC2))     // slate
-        case .jump: return Color(nsColor: nsColor(0xF08BB4))       // rose
+        case .telnet: return pair(light: 0x5B6578, dark: 0xA3AEC2)  // slate
+        case .jump: return pair(light: 0xB8336E, dark: 0xF08BB4)    // rose
         case .web: return web                                      // lavender
         }
     }

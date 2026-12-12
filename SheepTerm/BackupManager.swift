@@ -59,6 +59,9 @@ enum BackupManager {
         // "appearanceMode" is gone (4.0 (5): the app is dark only). An old
         // backup that carries it is not an error — the restore only writes
         // keys that are still on this list, so it is simply not applied.
+        // 6.2 (10): "appAppearance" (Dark / Light / System) — backed up,
+        // not synced (`SheepTermSync.localOnlySettings`).
+        "appAppearance", "syncUseLocally",
         "autoReconnect", "chromeStyle", "collapsedGroups", "collapsedHostSections", "openSubgroups",
         "highlightDefault", "logSessions", "recentsShown", "showRecents",
         "safePasteDelayMilliseconds", "safePasteEnabled", "confirmDangerousCommands",
@@ -84,6 +87,8 @@ enum BackupManager {
         "hostWorkspaces",
         "feature.keyFirst", "feature.jumpServers", "feature.forwardsInAddHost", "feature.telnet", "feature.serial",
         "feature.environmentTags", "feature.cloudDocker", "feature.deviceFamilies", "feature.broadcast",
+        // 6.2 (11): Workspaces off/on (`OptimizationPlan.Feature.workspaces`).
+        "feature.workspaces",
         "TSMLanguageIndicatorEnabled",
         // Settings → Updates (`UpdateCore.autoCheckKey`).
         "checkForUpdatesAutomatically",

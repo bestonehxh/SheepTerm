@@ -129,13 +129,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 ping.loadDemo()
                 if let first = ping.rows.first { ping.selection = [first.id] }
                 let host = ping.hosting
-                host.appearance = NSAppearance(named: .darkAqua)
+                host.appearance = Theme.renderAppearance
                 // SHEEPTERM_DEBUG_PING_PNG_WIDTH: a narrower pane (a split).
                 let width = env["SHEEPTERM_DEBUG_PING_PNG_WIDTH"].flatMap(Double.init) ?? 1100
                 host.frame = NSRect(x: 0, y: 0, width: width, height: 640)
                 let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: width, height: 640),
                                       styleMask: .borderless, backing: .buffered, defer: false)
-                window.appearance = NSAppearance(named: .darkAqua)
+                window.appearance = Theme.renderAppearance
                 window.contentView = host
                 window.orderFront(nil)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
@@ -272,7 +272,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }.padding(12).background(Theme.tabActive)
                 let host = NSHostingView(rootView: view)
                 host.frame.size = host.fittingSize
-                host.appearance = NSAppearance(named: .darkAqua)
+                host.appearance = Theme.renderAppearance
                 let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: host.frame.width, height: host.frame.height),
                                       styleMask: .borderless, backing: .buffered, defer: false)
                 window.contentView = host
@@ -296,7 +296,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 host.sessionLabel = env["SHEEPTERM_DEBUG_SAFE_PASTE_SESSION"]
                 let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 900, height: 640),
                                       styleMask: [.titled], backing: .buffered, defer: false)
-                window.appearance = NSAppearance(named: .darkAqua)
+                window.appearance = Theme.renderAppearance
                 window.contentView = host.terminalView
                 window.orderFront(nil)
                 let sample = "conf t\ninterface 1/1/1\u{2028}description uplink\u{1B}[31m\nexit\nwrite memory\nreload"
@@ -325,12 +325,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // file (screenshots). Scratch runs only.
         if let path = env["SHEEPTERM_DEBUG_SETTINGS_PNG"] {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                let host = NSHostingView(rootView: GeneralSettingsView().frame(width: 560, height: 900)
-                    .environment(\.colorScheme, .dark))
-                host.appearance = NSAppearance(named: .darkAqua)
+                let host = NSHostingView(rootView: GeneralSettingsView().frame(width: 560, height: 900))
+                host.appearance = Theme.renderAppearance
                 let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 560, height: 900),
                                       styleMask: .borderless, backing: .buffered, defer: false)
-                window.appearance = NSAppearance(named: .darkAqua)
+                window.appearance = Theme.renderAppearance
                 window.contentView = host
                 window.orderFront(nil)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
@@ -360,12 +359,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             AppModel.shared.setHighlightVendorForTabOnly(vendor, tabID: tab.id)
                         }
                         let host = NSHostingView(rootView: FileServerPopover().environmentObject(AppModel.shared)
-                            .background(Theme.chrome).environment(\.colorScheme, .dark))
-                        host.appearance = NSAppearance(named: .darkAqua)
+                            .background(Theme.chrome))
+                        host.appearance = Theme.renderAppearance
                         let size = host.fittingSize
                         let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: size.width, height: size.height),
                                               styleMask: .borderless, backing: .buffered, defer: false)
-                        window.appearance = NSAppearance(named: .darkAqua)
+                        window.appearance = Theme.renderAppearance
                         window.backgroundColor = NSColor(Theme.chrome)
                         window.contentView = host
                         window.orderFront(nil)
@@ -441,13 +440,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         .environmentObject(AppModel.shared)
                         .padding(12).frame(width: 340, height: HomePlan.Size.large.height, alignment: .topLeading)
                         .background(RoundedRectangle(cornerRadius: 16).fill(Theme.chrome))
-                        .padding(16).background(Theme.tabActive).environment(\.colorScheme, .dark)
+                        .padding(16).background(Theme.tabActive)
                     let tileHost = NSHostingView(rootView: inside)
-                    tileHost.appearance = NSAppearance(named: .darkAqua)
+                    tileHost.appearance = Theme.renderAppearance
                     tileHost.frame = NSRect(origin: .zero, size: tileHost.fittingSize)
                     let tileWindow = NSWindow(contentRect: NSRect(x: -6000, y: -4000, width: tileHost.frame.width, height: tileHost.frame.height),
                                               styleMask: .borderless, backing: .buffered, defer: false)
-                    tileWindow.appearance = NSAppearance(named: .darkAqua)
+                    tileWindow.appearance = Theme.renderAppearance
                     tileWindow.contentView = tileHost
                     tileWindow.orderFront(nil)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
@@ -462,13 +461,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let height = CGFloat(Double(env["SHEEPTERM_DEBUG_HOME_HEIGHT"] ?? "") ?? 980)
                 // SHEEPTERM_DEBUG_HOME_EDIT=1: Edit Home on (6.2 (2)).
                 let view = HomeView(editing: env["SHEEPTERM_DEBUG_HOME_EDIT"] == "1").environmentObject(AppModel.shared).frame(width: width, height: height)
-                    .background(Theme.tabActive).environment(\.colorScheme, .dark)
+                    .background(Theme.tabActive)
                 let host = NSHostingView(rootView: view)
-                host.appearance = NSAppearance(named: .darkAqua)
+                host.appearance = Theme.renderAppearance
                 host.frame = NSRect(x: 0, y: 0, width: width, height: height)
                 let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: width, height: height),
                                       styleMask: .borderless, backing: .buffered, defer: false)
-                window.appearance = NSAppearance(named: .darkAqua)
+                window.appearance = Theme.renderAppearance
                 window.contentView = host
                 window.orderFront(nil)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
@@ -485,13 +484,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let path = env["SHEEPTERM_DEBUG_BROADCAST_PNG"], PasswordVault.usesMemoryKeychain {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                 let view = BroadcastSheet(text: "configure terminal\nvlan 10\n   name users\nvlan 20\n   name servers\nend\nshow vlan")
-                    .background(Theme.tabActive).environmentObject(AppModel.shared).environment(\.colorScheme, .dark)
+                    .background(Theme.tabActive).environmentObject(AppModel.shared)
                 let host = NSHostingView(rootView: view)
-                host.appearance = NSAppearance(named: .darkAqua)
+                host.appearance = Theme.renderAppearance
                 host.frame.size = host.fittingSize
                 let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: host.frame.width, height: host.frame.height),
                                       styleMask: .borderless, backing: .buffered, defer: false)
-                window.appearance = NSAppearance(named: .darkAqua)
+                window.appearance = Theme.renderAppearance
                 window.contentView = host
                 window.orderFront(nil)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
@@ -525,13 +524,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                     ImportExamples().popupChrome()
                 }
-                .padding(24).background(Theme.tabActive).environmentObject(AppModel.shared).environment(\.colorScheme, .dark)
+                .padding(24).background(Theme.tabActive).environmentObject(AppModel.shared)
                 let host = NSHostingView(rootView: view)
-                host.appearance = NSAppearance(named: .darkAqua)
+                host.appearance = Theme.renderAppearance
                 host.frame.size = host.fittingSize
                 let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: host.frame.width, height: host.frame.height),
                                       styleMask: .borderless, backing: .buffered, defer: false)
-                window.appearance = NSAppearance(named: .darkAqua)
+                window.appearance = Theme.renderAppearance
                 window.contentView = host
                 window.orderFront(nil)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
@@ -561,13 +560,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         SidebarView(store: store).frame(width: width, height: 110)
                     }
                 }
-                .padding(16).background(Theme.tabActive).environmentObject(AppModel.shared).environment(\.colorScheme, .dark)
+                .padding(16).background(Theme.tabActive).environmentObject(AppModel.shared)
                 let host = NSHostingView(rootView: view)
-                host.appearance = NSAppearance(named: .darkAqua)
+                host.appearance = Theme.renderAppearance
                 host.frame.size = host.fittingSize
                 let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: host.frame.width, height: host.frame.height),
                                       styleMask: .borderless, backing: .buffered, defer: false)
-                window.appearance = NSAppearance(named: .darkAqua)
+                window.appearance = Theme.renderAppearance
                 window.contentView = host
                 window.orderFront(nil)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
@@ -595,13 +594,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let top = AddHostsPreview.tree(rows: rows, root: groups.first?.id, newName: "", groups: groups)
                 let paste = "Name\tHost / IP\tGroup\tType\nfw-02\tadmin@10.0.1.2\tDC 1/Rack A\tssh\nap-floor2\t10.0.2.1\tDC 1/Rack B\tssh\ndup-core\t\(groups.first?.hosts.first?.address ?? "10.0.0.1")\t\tssh\nconsole\t10.0.0.50:2001\tDC 1\ttelnet"
                 let sheet = AddHostsSheet(request: AddHostsRequest(groupID: groups.first?.id, debugPaste: paste, debugReview: env["SHEEPTERM_DEBUG_ADDHOSTS_REVIEW"] == "1"))
-                    .environmentObject(AppModel.shared).environment(\.colorScheme, .dark)
+                    .environmentObject(AppModel.shared)
                 let sheetHost = NSHostingView(rootView: sheet)
-                sheetHost.appearance = NSAppearance(named: .darkAqua)
+                sheetHost.appearance = Theme.renderAppearance
                 sheetHost.frame.size = sheetHost.fittingSize
                 let sheetWindow = NSWindow(contentRect: NSRect(x: -6000, y: -4000, width: sheetHost.frame.width, height: sheetHost.frame.height),
                                            styleMask: .borderless, backing: .buffered, defer: false)
-                sheetWindow.appearance = NSAppearance(named: .darkAqua)
+                sheetWindow.appearance = Theme.renderAppearance
                 sheetWindow.contentView = sheetHost
                 sheetWindow.orderFront(nil)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
@@ -618,13 +617,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         .padding(8).frame(width: 230, alignment: .topLeading)
                         .background { ControlFill(zone: .sheet, cornerRadius: 6) }
                 }
-                .padding(24).background(Theme.tabActive).environmentObject(AppModel.shared).environment(\.colorScheme, .dark)
+                .padding(24).background(Theme.tabActive).environmentObject(AppModel.shared)
                 let host = NSHostingView(rootView: view)
-                host.appearance = NSAppearance(named: .darkAqua)
+                host.appearance = Theme.renderAppearance
                 host.frame.size = host.fittingSize
                 let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: host.frame.width, height: host.frame.height),
                                       styleMask: .borderless, backing: .buffered, defer: false)
-                window.appearance = NSAppearance(named: .darkAqua)
+                window.appearance = Theme.renderAppearance
                 window.contentView = host
                 window.orderFront(nil)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
@@ -647,13 +646,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
                 }
-                .padding(24).environmentObject(AppModel.shared).environment(\.colorScheme, .dark)
+                .padding(24).environmentObject(AppModel.shared)
                 let host = NSHostingView(rootView: view)
-                host.appearance = NSAppearance(named: .darkAqua)
+                host.appearance = Theme.renderAppearance
                 host.frame.size = host.fittingSize
                 let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: host.frame.width, height: host.frame.height),
                                       styleMask: .borderless, backing: .buffered, defer: false)
-                window.appearance = NSAppearance(named: .darkAqua)
+                window.appearance = Theme.renderAppearance
                 window.contentView = host
                 window.orderFront(nil)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
@@ -693,14 +692,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         StageTrack(current: stage, failed: false).fixedSize()
                     }
                 }
-                .padding(12).background(Theme.tabActive).environment(\.colorScheme, .dark)
+                .padding(12).background(Theme.tabActive)
                 .environmentObject(AppModel.shared)
                 let host = NSHostingView(rootView: view)
-                host.appearance = NSAppearance(named: .darkAqua)
+                host.appearance = Theme.renderAppearance
                 host.frame.size = host.fittingSize
                 let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: host.frame.width, height: host.frame.height),
                                       styleMask: .borderless, backing: .buffered, defer: false)
-                window.appearance = NSAppearance(named: .darkAqua)
+                window.appearance = Theme.renderAppearance
                 window.contentView = host
                 window.orderFront(nil)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
@@ -731,13 +730,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         SerialArrivalCardContent(card: card(n), send: { _ in }, onConnect: { _ in }, onConnectAll: { _ in }).fixedSize()
                     }
                 }
-                .padding(24).background(Theme.chrome).environment(\.colorScheme, .dark)
+                .padding(24).background(Theme.chrome)
                 let host = NSHostingView(rootView: view)
-                host.appearance = NSAppearance(named: .darkAqua)
+                host.appearance = Theme.renderAppearance
                 host.frame.size = host.fittingSize
                 let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: host.frame.width, height: host.frame.height),
                                       styleMask: .borderless, backing: .buffered, defer: false)
-                window.appearance = NSAppearance(named: .darkAqua)
+                window.appearance = Theme.renderAppearance
                 window.contentView = host
                 window.orderFront(nil)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
@@ -779,13 +778,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     .font(.system(size: 11))
                     .frame(width: 330).padding(14).background(Theme.tabActive)
                 }
-                .padding(16).environmentObject(AppModel.shared).background(Theme.chrome).environment(\.colorScheme, .dark)
+                .padding(16).environmentObject(AppModel.shared).background(Theme.chrome)
                 let host = NSHostingView(rootView: view)
-                host.appearance = NSAppearance(named: .darkAqua)
+                host.appearance = Theme.renderAppearance
                 host.frame.size = host.fittingSize
                 let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: host.frame.width, height: host.frame.height),
                                       styleMask: .borderless, backing: .buffered, defer: false)
-                window.appearance = NSAppearance(named: .darkAqua)
+                window.appearance = Theme.renderAppearance
                 window.contentView = host
                 window.orderFront(nil)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
@@ -845,13 +844,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         Image(systemName: "info.circle"); Spacer(); glyph
                     }
                 }
-                .padding(16).background(Theme.tabActive).environment(\.colorScheme, .dark)
+                .padding(16).background(Theme.tabActive)
                 let host = NSHostingView(rootView: view)
-                host.appearance = NSAppearance(named: .darkAqua)
+                host.appearance = Theme.renderAppearance
                 host.frame.size = host.fittingSize
                 let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: host.frame.width, height: host.frame.height),
                                       styleMask: .borderless, backing: .buffered, defer: false)
-                window.appearance = NSAppearance(named: .darkAqua)
+                window.appearance = Theme.renderAppearance
                 window.contentView = host
                 window.orderFront(nil)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
@@ -926,12 +925,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 .padding(28)
                 @MainActor func write(_ v: some View, _ name: String) {
-                    let host = NSHostingView(rootView: v.environmentObject(AppModel.shared).background(Theme.tabActive).environment(\.colorScheme, .dark))
-                    host.appearance = NSAppearance(named: .darkAqua)
+                    let host = NSHostingView(rootView: v.environmentObject(AppModel.shared).background(Theme.tabActive))
+                    host.appearance = Theme.renderAppearance
                     host.frame.size = host.fittingSize
                     let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: host.frame.width, height: host.frame.height),
                                           styleMask: .borderless, backing: .buffered, defer: false)
-                    window.appearance = NSAppearance(named: .darkAqua)
+                    window.appearance = Theme.renderAppearance
                     window.contentView = host
                     window.orderFront(nil)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
@@ -1029,7 +1028,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     .font(.system(size: 12, design: .monospaced)).foregroundStyle(Color(white: 0.86))
                     .padding(12).frame(width: width, height: height, alignment: .topLeading)
                     .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.termBackground))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color.white.opacity(0.09)))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Theme.ink.opacity(0.09)))
                 }
                 let baud = HStack(alignment: .top, spacing: 22) {
                     term(["", "", "", "Ã¿þ~x Û±¬ Ê%§ ¤æ", "ð÷ Ó«² ¶ýÌ ^ ¥Â ®", "ÿ¸ Ñ¼ ~Ã þ"], width: 330, height: 170)
@@ -1051,7 +1050,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             Text(names[i]).font(.system(size: 11)).foregroundStyle(i == 4 ? Theme.tabText : Theme.dimText)
                         }
                         .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(Capsule().fill(i == 4 ? Theme.accent.opacity(0.2) : Color.white.opacity(0.06)))
+                        .background(Capsule().fill(i == 4 ? Theme.accent.opacity(0.2) : Theme.ink.opacity(0.06)))
                         Text("\(names[i])# ").font(.system(size: 11, design: .monospaced)).foregroundStyle(Color(white: 0.86))
                             .padding(.leading, 6)
                         Spacer(minLength: 0)
@@ -1060,7 +1059,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     .frame(width: 196, height: 92, alignment: .topLeading)
                     .background(RoundedRectangle(cornerRadius: PaneVeil.D3.cornerRadius, style: .continuous).fill(Theme.termBackground))
                     .overlay(RoundedRectangle(cornerRadius: PaneVeil.D3.cornerRadius, style: .continuous)
-                        .stroke(i == 4 ? Theme.accent.opacity(0.6) : Color.white.opacity(0.09)))
+                        .stroke(i == 4 ? Theme.accent.opacity(0.6) : Theme.ink.opacity(0.09)))
                     .overlay(alignment: .trailing) {
                         if zone {
                             RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.accent.opacity(0.28))
@@ -1100,9 +1099,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     CommandRow(command: .init(kind: .pull, text: "tftp://10.10.1.10/AOS-CX_10.13.swi", verified: false), tabID: nil)
                     FamilyPickerRow(current: nil) { _ in }
                 }
-                .padding(14).frame(width: 360).background(Theme.controlFill).environment(\.colorScheme, .dark)
+                .padding(14).frame(width: 360).background(Theme.controlFill)
                 let host = NSHostingView(rootView: view)
-                host.appearance = NSAppearance(named: .darkAqua)
+                host.appearance = Theme.renderAppearance
                 host.frame.size = host.fittingSize
                 let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: host.frame.width, height: host.frame.height),
                                       styleMask: .borderless, backing: .buffered, defer: false)
@@ -1270,14 +1269,12 @@ struct SheepTermApp: App {
         Window("Logs", id: LogsView.windowID) {
             LogsView()
                 .environmentObject(model)
-                .preferredColorScheme(.dark)
         }
         .defaultSize(width: 560, height: 620)
 
         // Help ▸ SheepTerm Guide (6.1): the manual, real pictures of the app.
         Window("SheepTerm Guide", id: ManualView.windowID) {
             ManualView()
-                .preferredColorScheme(.dark)
         }
         .defaultSize(width: 920, height: 680)
 
@@ -1696,6 +1693,11 @@ struct SheepTermCommands: Commands {
                 .disabled(!ViewMenuLayout.clearScrollbackEnabled(model.searchTarget))
                 Divider()
                 Menu("Theme", systemImage: "paintpalette") {
+                    Toggle("Automatic", isOn: Binding(
+                        get: { model.terminalTheme == TerminalPalette.automaticID },
+                        set: { _ in model.terminalTheme = TerminalPalette.automaticID }
+                    ))
+                    Divider()
                     ForEach(Theme.terminalThemes) { theme in
                         Toggle(theme.name, isOn: Binding(
                             get: { model.terminalTheme == theme.id },
@@ -2020,7 +2022,7 @@ private struct RightClickShot: View {
             .padding(5)
             .frame(width: 200)
             .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.22)))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.12), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.ink.opacity(0.12), lineWidth: 1))
             .shadow(color: .black.opacity(0.5), radius: 18, y: 8)
             .offset(x: 170, y: 300)
         }
@@ -2049,7 +2051,7 @@ private struct MenuShot: View {
         .padding(5)
         .frame(width: 230)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.22)))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.12), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.ink.opacity(0.12), lineWidth: 1))
         .padding(28)
     }
 }
@@ -2086,7 +2088,7 @@ private struct DrawnMenu: View {
         .padding(5)
         .frame(width: 210)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.22)))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.12), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.ink.opacity(0.12), lineWidth: 1))
         .shadow(color: .black.opacity(0.5), radius: 18, y: 8)
     }
 }
@@ -2196,7 +2198,7 @@ private struct DrawnMenu: View {
         let banner = SessionTerminalHost(safePaste: false)
         let bannerWindow = NSWindow(contentRect: NSRect(x: -6000, y: -6000, width: 524, height: 220),
                                     styleMask: [.titled], backing: .buffered, defer: false)
-        bannerWindow.appearance = NSAppearance(named: .darkAqua)
+        bannerWindow.appearance = Theme.renderAppearance
         bannerWindow.contentView = banner.terminalView
         bannerWindow.orderFront(nil)
         let sampleBanner = """
@@ -2215,7 +2217,7 @@ private struct DrawnMenu: View {
         let fitted: Set<String> = ["addhost", "credential-edit", "credentials", "groupicon", "jumphost", "newmenu", "addhosts",
                                    "recently-deleted", "import"]
         for (name, view, given) in shots {
-            let content = view.environmentObject(model).environment(\.colorScheme, .dark)
+            let content = view.environmentObject(model)
             let host: NSView
             var size = given
             if fitted.contains(name) {
@@ -2226,11 +2228,11 @@ private struct DrawnMenu: View {
             } else {
                 host = NSHostingView(rootView: AnyView(content.frame(width: size.width, height: size.height).background(Theme.chrome)))
             }
-            host.appearance = NSAppearance(named: .darkAqua)
+            host.appearance = Theme.renderAppearance
             host.frame = NSRect(origin: .zero, size: size)
             let window = NSWindow(contentRect: NSRect(x: -6000, y: -6000, width: size.width, height: size.height),
                                   styleMask: .borderless, backing: .buffered, defer: false)
-            window.appearance = NSAppearance(named: .darkAqua)
+            window.appearance = Theme.renderAppearance
             window.contentView = host
             window.orderFront(nil)
             windows.append(window)

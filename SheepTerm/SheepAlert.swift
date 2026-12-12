@@ -212,7 +212,9 @@ final class SheepAlert: NSObject {
     static let defaultBlue = NSColor(srgbRed: 0.42, green: 0.64, blue: 0.82, alpha: 1)
     /// Red and green in the SAME soft tone as `defaultBlue` (the user asked
     /// for one family): destructive buttons, and the host-key Trust button.
-    static let destructiveRed = NSColor(srgbRed: 0.84, green: 0.45, blue: 0.45, alpha: 1)
+    /// Light (6.2 (10)): the same red deepened to C0392B — the soft one
+    /// was 3.2:1 as text on a light window.
+    static let destructiveRed = Theme.pairNS(light: 0xC0392B, dark: 0xD67373)
     static let confirmGreen = NSColor(srgbRed: 0.42, green: 0.72, blue: 0.52, alpha: 1)
     /// The same family's yellow: "Connect Once" on the host-key card — a
     /// caution, between Cancel and the green Trust (the user, 2026-10-09).

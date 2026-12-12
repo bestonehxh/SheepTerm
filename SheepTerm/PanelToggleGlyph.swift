@@ -65,11 +65,11 @@ struct ChromeIconBox: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .foregroundStyle(tint ?? (pressed ? Color.white : (hovering ? Theme.tabText : Theme.dimText)))
+            .foregroundStyle(tint ?? (pressed ? Theme.tabText : (hovering ? Theme.tabText : Theme.dimText)))
             .padding(.horizontal, width == nil ? 6 : 0)
             .frame(width: width, height: height)
             .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.white.opacity(pressed ? 0.2 : (hovering ? 0.08 : 0))))
+                .fill(Theme.ink.opacity(pressed ? 0.2 : (hovering ? 0.08 : 0))))
             .contentShape(Rectangle())
             .onHover { hovering = $0 }
     }

@@ -31,6 +31,9 @@ final class SheepTermSync: SyncDataSource {
     /// Settings that describe this Mac's window, not the user's preferences.
     static let localOnlySettings: Set<String> = [
         "collapsedGroups", "collapsedHostSections", "openSubgroups", "sidebarWidth", "TSMLanguageIndicatorEnabled",
+        // 6.2 (10): this Mac's light/dark, and its "use without Sync" — the
+        // other platforms do not know either key yet.
+        "appAppearance", "syncUseLocally",
         // Show Sidebar at Launch: this Mac's window, like sidebarWidth.
         "sidebarAtLaunch",
         // Keep Sidebar Open: this Mac's window too.

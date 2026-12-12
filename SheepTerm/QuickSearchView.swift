@@ -184,13 +184,13 @@ struct QuickSearchView: View {
                 }
                 Text(name)
                     .font(.system(size: 12.5))
-                    .foregroundStyle(isHighlighted ? Color.white : Color.primary)
+                    .foregroundStyle(isHighlighted ? Theme.tabText : Color.primary)
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 if let detail {
                     Text(detail)
                         .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(isHighlighted ? Color.white.opacity(0.72) : Color.secondary)
+                        .foregroundStyle(isHighlighted ? Theme.tabText.opacity(0.72) : Color.secondary)
                         .lineLimit(1)
                 }
             }
@@ -244,7 +244,7 @@ struct GraphiteRowBox: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.white.opacity(highlighted ? 0.14 : (hovering ? 0.06 : 0))))
+                .fill(Theme.ink.opacity(highlighted ? 0.14 : (hovering ? 0.06 : 0))))
             .onHover { hovering = $0 }
     }
 }

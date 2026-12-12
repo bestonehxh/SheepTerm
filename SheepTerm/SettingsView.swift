@@ -40,6 +40,12 @@ struct SettingsView: View {
                     .tag(Tab.ai)
             }
         }
+        // One ground for the whole window (6.2 (10), a user report: the tab
+        // bar was glass and picked up a blue tint from behind the window,
+        // the panes below it were the window's grey). The toolbar and every
+        // pane are painted the window background, solid.
+        .toolbarBackground(Color(nsColor: .windowBackgroundColor), for: .windowToolbar)
+        .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
         // What's New ▸ Start Optimize opens straight on Optimization (6.0 (48)).
         // Either may run first on a fresh window (Fable round 5): neither
         // ever sends it back to General; the flag is cleared once the window
@@ -86,6 +92,13 @@ struct GeneralSettingsView: View {
             }
 
             Section("Appearance") {
+                // 6.2 (10): Dark (the default), Light, or the Mac's own.
+                Picker("Appearance", selection: $model.appAppearance) {
+                    Text("Dark").tag(AppAppearance.dark)
+                    Text("Light").tag(AppAppearance.light)
+                    Text("System").tag(AppAppearance.system)
+                }
+                .pickerStyle(.segmented)
                 Picker("Chrome", selection: $chromeStyle) {
                     ForEach(ChromeStyle.allCases) { style in
                         Text(style.label).tag(style)
@@ -98,6 +111,15 @@ struct GeneralSettingsView: View {
             }
 
             Section("Terminal") {
+                // Also View ▸ Theme. Automatic = SheepTerm or SheepTerm Light
+                // with the appearance (6.2 (10)).
+                Picker("Theme", selection: $model.terminalTheme) {
+                    Text("Automatic").tag(TerminalPalette.automaticID)
+                    Divider()
+                    ForEach(Theme.terminalThemes) { theme in
+                        Text(theme.name).tag(theme.id)
+                    }
+                }
                 Picker("Font", selection: $model.terminalFontFamily) {
                     Text(Theme.fontFamilyLabel(Theme.systemFontFamily)).tag(Theme.systemFontFamily)
                     Divider()
@@ -190,6 +212,9 @@ struct GeneralSettingsView: View {
             }
         }
         .formStyle(.grouped)
+        // The window background, the same as the Settings toolbar (6.2 (10)).
+        .scrollContentBackground(.hidden)
+        .background(Color(nsColor: .windowBackgroundColor))
         .padding(4)
     }
 }

@@ -292,7 +292,7 @@ struct FileServerPopover: View {
     /// interface, the Transfer Log — this Mac's side of the transfer.
     private var footer: some View {
         VStack(spacing: 0) {
-            Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1)
+            Rectangle().fill(Theme.ink.opacity(0.07)).frame(height: 1)
             HStack(spacing: 4) {
                 ReceiveFilesToggle(isOn: $server.allowWrites, enabled: server.isAnyRunning)
                     .help("Let a device send a file here (a config backup) — into the folder, never over an existing file")
@@ -335,9 +335,9 @@ private struct ReceiveFilesToggle: View {
             HStack(spacing: 7) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(isOn ? Theme.accent : lit ? Theme.accent.opacity(0.25) : Color.white.opacity(0.10))
+                        .fill(isOn ? Theme.accent : lit ? Theme.accent.opacity(0.25) : Theme.ink.opacity(0.10))
                     RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .strokeBorder(isOn ? Color.white.opacity(lit ? 0.5 : 0) : lit ? Theme.accent.opacity(0.85) : Color.white.opacity(0.08),
+                        .strokeBorder(isOn ? Color.white.opacity(lit ? 0.5 : 0) : lit ? Theme.accent.opacity(0.85) : Theme.ink.opacity(0.08),
                                       lineWidth: 1)
                     if isOn {
                         Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
@@ -391,7 +391,7 @@ private struct ServerChip: View {
             .background(Capsule().fill(shown ? Theme.ok.opacity(0.22) : on ? Theme.ok.opacity(0.08) : Color.primary.opacity(0.06)))
             .overlay(Capsule().strokeBorder(shown ? Theme.ok.opacity(0.5) : Color.clear, lineWidth: 1))
             // Under the pointer: the icon buttons' shade (6.0 (9)).
-            .overlay(Capsule().fill(Color.white.opacity(hover ? 0.08 : 0)))
+            .overlay(Capsule().fill(Theme.ink.opacity(hover ? 0.08 : 0)))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -437,7 +437,7 @@ private struct AddressButton: View {
             // Under the pointer only: the chips' capsule shade.
             .padding(.horizontal, 7)
             .frame(height: 20)
-            .background(Capsule().fill(Color.white.opacity(hover ? 0.08 : 0)))
+            .background(Capsule().fill(Theme.ink.opacity(hover ? 0.08 : 0)))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -525,7 +525,7 @@ struct FamilyPickerRow: View {
             .foregroundStyle(Theme.accent)
             .padding(.horizontal, 6)
             .frame(height: 20)
-            .background(Capsule().fill(Color.white.opacity(hover ? 0.08 : 0)))
+            .background(Capsule().fill(Theme.ink.opacity(hover ? 0.08 : 0)))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)

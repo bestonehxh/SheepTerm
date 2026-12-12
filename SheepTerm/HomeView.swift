@@ -42,6 +42,8 @@ struct HomeBoard: View {
     /// The workspace the sidebar shows (6.1 (16)): Home follows it.
     @AppStorage(WorkspacePlan.storageKey) private var workspaceData: Data?
     @AppStorage(WorkspacePlan.selectionKey) private var selectedWorkspace = ""
+    /// Workspaces off (6.2 (11)): the board is All's, Workspace tiles hidden (kept).
+    @AppStorage(OptimizationPlan.Feature.workspaces.key) private var workspacesOn = OptimizationPlan.Feature.workspaces.defaultOn
     @State private var editing = false
     /// The tile whose "+N more" list is open.
     @State private var expanded: UUID?
@@ -156,6 +158,9 @@ struct HomeBoard: View {
                 .padding(.horizontal, 12 * s)
                 .frame(height: 34 * s)
                 .background(RoundedRectangle(cornerRadius: 8 * s).fill(Theme.controlFill))
+                // Light: the field is white on Home's white page — a hairline
+                // shows it (dark: the same colour as the fill, so no change).
+                .overlay(RoundedRectangle(cornerRadius: 8 * s).strokeBorder(Theme.pair(light: 0xD3D7DD, dark: 0x30343D), lineWidth: 1))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -194,7 +199,7 @@ struct HomeBoard: View {
     private var workspaceScope: WorkspaceScope {
         let plan = WorkspacePlan.load(workspaceData)
         let tree = store.groupIndex
-        let visible = plan.visibleRoots(plan.selection(selectedWorkspace), index: tree)
+        let visible = plan.visibleRoots(plan.selection(selectedWorkspace, enabled: workspacesOn), index: tree)
         guard let visible else { return WorkspaceScope(visible: nil, tree: tree, roots: [:], recents: [:]) }
         let roots = WorkspacePlan.rootsByHost(tree)
         var recents: [Host: Bool] = [:]
@@ -207,9 +212,10 @@ struct HomeBoard: View {
     /// A group widget shows only in its group's workspace, a Workspace tile
     /// only in its own (All Workspaces shows them all); every other kind always.
     private func inWorkspace(_ widget: HomePlan.Widget, _ scope: WorkspaceScope) -> Bool {
-        if case .workspace(let id) = widget.source {
+        if case .workspace = widget.source {
             let plan = WorkspacePlan.load(workspaceData)
-            return plan.selection(selectedWorkspace).map { $0 == id } ?? true
+            return HomePlan.shows(widget.source, selection: plan.selection(selectedWorkspace, enabled: workspacesOn),
+                                  visibleRoots: nil, groups: [], workspacesOn: workspacesOn)
         }
         guard case .group(let id) = widget.source, let visible = scope.visible else { return true }
         return visible.contains(scope.tree.root(of: id))
@@ -502,7 +508,7 @@ struct HomeBoard: View {
         .padding(.horizontal, 6 * s)
         // The sidebar's bands: picked, else under the pointer.
         .background(RoundedRectangle(cornerRadius: 6 * s)
-            .fill(Color.white.opacity(picked == key ? 0.1 : hovered == key ? 0.05 : 0)))
+            .fill(Theme.ink.opacity(picked == key ? 0.1 : hovered == key ? 0.05 : 0)))
         .contentShape(Rectangle())
         .onHover { inside in
             if inside { hovered = key } else if hovered == key { hovered = nil }
@@ -519,10 +525,10 @@ struct HomeBoard: View {
     private var addMenu: some View {
         // Only what this workspace's board shows (`HomePlan.shows`).
         let plan = WorkspacePlan.load(workspaceData)
-        let selection = plan.selection(selectedWorkspace)
+        let selection = plan.selection(selectedWorkspace, enabled: workspacesOn)
         let roots = plan.visibleRoots(selection, groups: store.groups)
         let offered = { (source: HomePlan.Source) in
-            HomePlan.shows(source, selection: selection, visibleRoots: roots, groups: store.groups)
+            HomePlan.shows(source, selection: selection, visibleRoots: roots, groups: store.groups, workspacesOn: workspacesOn)
         }
         return Menu {
             Button("Recent") { add(.recent) }
@@ -685,7 +691,7 @@ private struct HomeAction: View {
                 .padding(.horizontal, 10 * s)
                 .frame(height: 28 * s)
                 .background(RoundedRectangle(cornerRadius: 7 * s)
-                    .fill(active ? Theme.accent.opacity(0.25) : Color.white.opacity(hovering ? 0.07 : 0)))
+                    .fill(active ? Theme.accent.opacity(0.25) : Theme.ink.opacity(hovering ? 0.07 : 0)))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

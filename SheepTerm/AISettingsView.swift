@@ -5,6 +5,7 @@ import SwiftUI
 struct AISettingsView: View {
     @ObservedObject private var ai = AIPanelModel.shared
     @AppStorage(AIPanelModel.providerKey) private var defaultProvider = AIProvider.claude.rawValue
+    @AppStorage(AIHistory.keepKey) private var keepHistory = true
 
     var body: some View {
         Form {
@@ -43,8 +44,16 @@ struct AISettingsView: View {
                     }
                 }
             }
+            Section {
+                // Local only: never synced, exported or backed up.
+                Toggle("Keep chat history", isOn: $keepHistory)
+                    .help("Saves each chat on this Mac (the newest 100) so the panel's History can reopen it")
+            }
         }
         .formStyle(.grouped)
+        // The window background, the same as the Settings toolbar (6.2 (10)).
+        .scrollContentBackground(.hidden)
+        .background(Color(nsColor: .windowBackgroundColor))
         .padding(4)
         .onAppear { ai.refreshStatus() }
     }

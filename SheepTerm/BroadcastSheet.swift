@@ -66,8 +66,8 @@ struct BroadcastSheet: View {
             }
             .padding(6)
             .frame(height: Self.boxHeight)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.28)))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+            .background(RoundedRectangle(cornerRadius: 6).fill(Theme.well))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.ink.opacity(0.12), lineWidth: 1))
 
             if eligible.isEmpty {
                 Text("No connected SSH or serial tab to send to.")

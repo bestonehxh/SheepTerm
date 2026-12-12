@@ -66,6 +66,8 @@ public nonisolated struct AIImageAttachment: Identifiable, Equatable, Sendable {
 
     /// The chip: "pasted-1a2b3c4d.png · 24 KB".
     public var summary: String {
+        // An image reopened from history: its bytes were never saved.
+        if pngData.isEmpty { return name }
         let kb = max(1, (pngData.count + 512) / 1024)
         return "\(name) · \(kb) KB"
     }

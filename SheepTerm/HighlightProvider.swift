@@ -75,13 +75,17 @@ final class VendorHighlightProvider: HighlightProvider {
         // between the two reads is caught by the next comparison rather than
         // being lost.
         builtRevision = Highlighter.revision
+        let background = Highlighter.terminalBackground
         palette.removeAll(keepingCapacity: true)
         var index = 0
         for config in Highlighter.defaultConfigs(for: vendor) {
             // Same filter `installDefaults` applies, so `index` lines up with
             // the rule index `Highlighter.spans` reports.
             guard HighlightRule(config: config, vendor: vendor) != nil else { continue }
-            palette[index] = (rgb: UInt32(config.colorHex, radix: 16) ?? 0xFFFFFF,
+            // The fixed colours are the dark design; a light theme gets each
+            // one darkened to read on it (6.2 (10)), hue kept.
+            let designed = UInt32(config.colorHex, radix: 16) ?? 0xFFFFFF
+            palette[index] = (rgb: TerminalPalette.adapt(designed, designedOn: TerminalPalette.designBackground, to: background),
                               bold: config.bold)
             index += 1
         }

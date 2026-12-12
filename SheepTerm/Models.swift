@@ -3799,7 +3799,8 @@ final class HostStore: ObservableObject {
         // it was deleted from; when that is gone or was never recorded, to
         // the one being shown.
         guard !newRoots.isEmpty else { return }
-        let shown = WorkspaceDefaults.plan().selection(UserDefaults.standard.string(forKey: WorkspacePlan.selectionKey))
+        let shown = WorkspaceDefaults.plan().selection(UserDefaults.standard.string(forKey: WorkspacePlan.selectionKey),
+                                                       enabled: WorkspacePlan.isEnabled())
         WorkspaceDefaults.update { plan in
             let was = plan
             let home = entry.workspace.flatMap { id in plan.workspaces.contains { $0.id == id } ? id : nil } ?? shown ?? WorkspacePlan.defaultID

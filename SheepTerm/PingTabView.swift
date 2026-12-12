@@ -69,7 +69,7 @@ struct PingTabView: View {
                 .fixedSize()
                 .padding(.horizontal, 8)
                 .frame(height: 20)
-                .background(Capsule().fill(Color.white.opacity(0.06)))
+                .background(Capsule().fill(Theme.ink.opacity(0.06)))
                 .help("Interval")
             }
             .padding(.horizontal, 12)
@@ -437,7 +437,7 @@ private struct PingRowView: View {
         // The Sidebar's own selection: white 14 %, hover 6 %, no outline.
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.white.opacity(selected ? 0.14 : hovering ? 0.06 : 0))
+                .fill(Theme.ink.opacity(selected ? 0.14 : hovering ? 0.06 : 0))
         )
         .opacity(row.stats.status == .stopped ? 0.55 : 1)
         .onHover { hovering = $0 }

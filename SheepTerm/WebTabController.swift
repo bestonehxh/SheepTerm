@@ -1250,6 +1250,10 @@ final class SheepWebView: WKWebView {
 /// over a focused login field (5.0 (23) — an app view, so the page can
 /// neither see nor restyle it).
 final class WebTabView: NSView {
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        resolvingColors { layer?.backgroundColor = NSColor(Theme.chrome).cgColor }
+    }
     let bar = WebBarView()
     let webView: WKWebView
     /// The key was clicked (the controller shows the login menu at it).
@@ -1297,7 +1301,7 @@ final class WebTabView: NSView {
         self.webView = webView
         super.init(frame: CGRect(x: 0, y: 0, width: 800, height: 480))
         wantsLayer = true
-        layer?.backgroundColor = NSColor(Theme.chrome).cgColor
+        resolvingColors { layer?.backgroundColor = NSColor(Theme.chrome).cgColor }
         // Nothing of the page draws outside the tab. WebKit paints a resize
         // a frame or two late: when the sidebar opens, the page moves right
         // and narrows at once, and for those frames the OLD, wider picture
@@ -1354,6 +1358,22 @@ final class WebTabView: NSView {
 /// the URL field, Fill Login (key) and Open in Default Browser. A find field
 /// appears only while ⌘F is in use; a short notice only while there is one.
 final class WebBarView: NSView, NSSearchFieldDelegate {
+    /// The address field's rounded back (its colours follow the appearance).
+    private weak var fieldBack: NSView?
+
+    /// Layer colours, again on every light/dark change (6.2 (10)).
+    private func applyColors() {
+        resolvingColors {
+            layer?.backgroundColor = NSColor(Theme.chrome).cgColor
+            fieldBack?.layer?.backgroundColor = NSColor(Theme.tabActive).cgColor
+            fieldBack?.layer?.borderColor = NSColor(Theme.accent).cgColor
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors()
+    }
     static let height: CGFloat = WebBarGeometry.barHeight
 
     weak var controller: WebTabController?
@@ -1391,7 +1411,6 @@ final class WebBarView: NSView, NSSearchFieldDelegate {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.backgroundColor = NSColor(Theme.chrome).cgColor
         for (button, action) in [(back, #selector(goBack)), (forward, #selector(goForward)), (reload, #selector(reloadOrStop)),
                                  (external, #selector(openExternal))] {
             button.target = self
@@ -1417,13 +1436,13 @@ final class WebBarView: NSView, NSSearchFieldDelegate {
         urlField.wantsLayer = true
         let fieldBack = NSView()
         fieldBack.wantsLayer = true
-        fieldBack.layer?.backgroundColor = NSColor(Theme.tabActive).cgColor
         fieldBack.layer?.cornerRadius = WebBarGeometry.fieldCornerRadius
         fieldBack.layer?.cornerCurve = .continuous
-        fieldBack.layer?.borderColor = NSColor(Theme.accent).cgColor
         fieldBack.layer?.borderWidth = 0
         fieldBack.identifier = NSUserInterfaceItemIdentifier("urlBack")
         addSubview(fieldBack)
+        self.fieldBack = fieldBack
+        applyColors()
         addSubview(urlField)
         findField.font = .systemFont(ofSize: 12)
         findField.controlSize = .small
@@ -1872,10 +1891,17 @@ final class LoginKeyButton: NSButton {
         layer?.cornerRadius = 5
         layer?.cornerCurve = .continuous
         // Solid accent with a white key: it has to be seen on a white field.
-        let accent = NSColor(Theme.accent)
-        let fill = pressing ? accent.blended(withFraction: 0.25, of: .black) : (hovering ? accent.blended(withFraction: 0.12, of: .white) : accent)
-        layer?.backgroundColor = (fill ?? accent).cgColor
+        resolvingColors {
+            let accent = NSColor(Theme.accent).usingColorSpace(.sRGB) ?? NSColor(Theme.accent)
+            let fill = pressing ? accent.blended(withFraction: 0.25, of: .black) : (hovering ? accent.blended(withFraction: 0.12, of: .white) : accent)
+            layer?.backgroundColor = (fill ?? accent).cgColor
+        }
         contentTintColor = .white
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refresh()
     }
 }
 
@@ -1900,6 +1926,10 @@ class ChromeBoxButton: NSButton {
     override var isEnabled: Bool { didSet { refresh() } }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        refresh()
+    }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
         refresh()
     }
     private var hovering = false { didSet { refresh() } }
@@ -1935,8 +1965,8 @@ class ChromeBoxButton: NSButton {
         layer?.cornerRadius = 6
         layer?.cornerCurve = .continuous
         let alpha: CGFloat = !isEnabled ? 0 : (pressing ? 0.2 : (hovering ? 0.08 : 0))
-        layer?.backgroundColor = NSColor.white.withAlphaComponent(alpha).cgColor
-        contentTintColor = pressing && isEnabled ? .white : (hovering && isEnabled ? NSColor(Theme.tabText) : NSColor(Theme.dimText))
+        resolvingColors { layer?.backgroundColor = Theme.inkNS(alpha).cgColor }
+        contentTintColor = pressing && isEnabled ? NSColor(Theme.tabText) : (hovering && isEnabled ? NSColor(Theme.tabText) : NSColor(Theme.dimText))
     }
 }
 

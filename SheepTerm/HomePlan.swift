@@ -170,10 +170,13 @@ enum HomePlan {
     /// only when its top-level group is in `visibleRoots`, a Workspace tile
     /// only on its own workspace, every other kind always. Add Widget offers
     /// only what passes (6.1 (62), UI review: a group of another workspace
-    /// could be added, was saved, and never showed).
-    static func shows(_ source: Source, selection: UUID?, visibleRoots: Set<UUID>?, groups: [HostGroup]) -> Bool {
+    /// could be added, was saved, and never showed). While Workspaces is off
+    /// (`workspacesOn`, 6.2 (11)) no Workspace tile shows or is offered —
+    /// kept on the board, back when it is turned on.
+    static func shows(_ source: Source, selection: UUID?, visibleRoots: Set<UUID>?, groups: [HostGroup],
+                      workspacesOn: Bool) -> Bool {
         switch source {
-        case .workspace(let id): return selection.map { $0 == id } ?? true
+        case .workspace(let id): return workspacesOn && (selection.map { $0 == id } ?? true)
         case .group(let id):
             guard let visibleRoots else { return true }
             return visibleRoots.contains(WorkspacePlan.root(of: id, in: groups))

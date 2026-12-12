@@ -31,6 +31,8 @@ struct SidebarView: View {
     /// Workspaces (6.1 (16)): the plan (synced) and which one this Mac shows.
     @AppStorage(WorkspacePlan.storageKey) private var workspaceData: Data?
     @AppStorage(WorkspacePlan.selectionKey) private var selectedWorkspace = ""
+    /// Workspaces off (6.2 (11)): one list, no picker, no Move to Workspace.
+    @AppStorage(OptimizationPlan.Feature.workspaces.key) private var workspacesOn = OptimizationPlan.Feature.workspaces.defaultOn
     @State private var workspacePrompt: WorkspacePrompt?
     @AppStorage("showRecents") private var showRecents = true
     @AppStorage("recentsShown") private var recentsShown = 5
@@ -51,7 +53,7 @@ struct SidebarView: View {
 
     private var workspacePlan: WorkspacePlan { WorkspacePlan.load(workspaceData) }
     /// nil = All Workspaces.
-    private var workspaceSelection: UUID? { workspacePlan.selection(selectedWorkspace) }
+    private var workspaceSelection: UUID? { workspacePlan.selection(selectedWorkspace, enabled: workspacesOn) }
 
     private static let collapsedKey = "collapsedGroups"
     private static let openSubgroupsKey = "openSubgroups"
@@ -270,6 +272,7 @@ struct SidebarView: View {
             keyBridge: keyBridge,
             visibleRoots: visibleRoots,
             workspacePlan: workspacePlan,
+            workspacesOn: workspacesOn,
             onMoveToWorkspace: moveToWorkspace,
             onNewWorkspace: askNewWorkspace
         )
@@ -494,7 +497,7 @@ struct SidebarView: View {
             }
             .padding(.horizontal, 6)
             .frame(width: Self.workspaceChipWidth, height: 20)
-            .background(RoundedRectangle(cornerRadius: 5).fill(Color.white.opacity(0.10)))
+            .background(RoundedRectangle(cornerRadius: 5).fill(Theme.ink.opacity(0.10)))
             .contentShape(Rectangle())
         }
         // A plain button, not `.borderlessButton`: that style lays the label
@@ -551,7 +554,7 @@ struct SidebarView: View {
 
     private var searchField: some View {
         HStack(spacing: 6) {
-            workspacePicker
+            if workspacesOn { workspacePicker }
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)

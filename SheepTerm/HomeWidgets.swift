@@ -64,7 +64,7 @@ struct HomeWidgetRow: View {
         .padding(.vertical, 4 * s)
         .padding(.horizontal, 6 * s)
         .frame(height: HomePlan.rowHeight * s)
-        .background(RoundedRectangle(cornerRadius: 6 * s).fill(Color.white.opacity(hovering && action != nil ? 0.05 : 0)))
+        .background(RoundedRectangle(cornerRadius: 6 * s).fill(Theme.ink.opacity(hovering && action != nil ? 0.05 : 0)))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture { action?() }
@@ -610,7 +610,7 @@ private struct WorkspaceFolder: View {
             }
             .padding(8 * s)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 8 * s).fill(Color.white.opacity(hovering ? 0.09 : 0.05)))
+            .background(RoundedRectangle(cornerRadius: 8 * s).fill(Theme.ink.opacity(hovering ? 0.09 : 0.05)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -644,7 +644,7 @@ private struct WorkspaceHostRow: View {
         }
         .padding(.vertical, 4 * s)
         .padding(.horizontal, 6 * s)
-        .background(RoundedRectangle(cornerRadius: 6 * s).fill(Color.white.opacity(picked ? 0.1 : hovering ? 0.05 : 0)))
+        .background(RoundedRectangle(cornerRadius: 6 * s).fill(Theme.ink.opacity(picked ? 0.1 : hovering ? 0.05 : 0)))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture(count: 2) { pick(); open() }
