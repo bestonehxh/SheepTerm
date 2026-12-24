@@ -994,7 +994,9 @@ final class AppModel: ObservableObject {
     /// user DELETED, or a host whose identity was edited, kept authenticating
     /// with the old password for the rest of the session.
     func forgetCachedPassword(for host: Host) {
-        passwordCache.removeValue(forKey: "\(host.username)@\(host.address):\(host.port)")
+        for key in passwordCache.keys where SessionPasswordKey.isLogin(key, user: host.username, address: host.address, port: host.port) {
+            passwordCache.removeValue(forKey: key)
+        }
     }
 
     func forgetCachedPasswords(forCredential id: UUID) {
@@ -1537,7 +1539,7 @@ final class AppModel: ObservableObject {
         let credential = host.credentialID.flatMap { credentialStore.credential(for: $0) }
         if let credential, !credential.username.isEmpty { host.username = credential.username }
         let password = credential.flatMap { credentialStore.password(for: $0) }
-            ?? passwordCache["\(host.username)@\(host.address):\(host.port)"]
+            ?? cachedPassword(for: host)
         let endpoint = RemoteEndpoint(proto: proto, host: host.address, port: host.port,
                                       username: host.username, password: password,
                                       legacyAlgorithms: (host.cipherMode ?? .auto) != .modern)
@@ -2175,7 +2177,7 @@ final class AppModel: ObservableObject {
             // itself is left alone (nothing overwrites it silently).
             let password = refused == .target ? nil : overridePassword
                 ?? credential.flatMap { credentialStore.password(for: $0) }
-                ?? passwordCache["\(host.username)@\(host.address):\(host.port)"]
+                ?? cachedPassword(for: host)
             // Jump host (4.2 (4)): the bastion's login is resolved the same
             // way — its credential names the user, its password comes from
             // the Keychain or the session cache, else the worker prompts.
@@ -2197,7 +2199,9 @@ final class AppModel: ObservableObject {
             // Try Again after a refused hop asks for THAT hop's password only.
             let refusedEndpoint = refusedJumpEndpoint
             refusedJumpEndpoint = nil
-            var jumpKeys: [String] = []
+            var jumpKeys: [(endpoint: String, key: String)] = []
+            /// The hops' endpoints, first hop first: what a typed password is filed under.
+            var passwordRoute: [String] = []
             if let route = JumpTarget.route(host: host, saved: store.groups.flatMap(\.hosts), groups: store.groups) {
                 var steps: [JumpStep] = route.map { hop in
                     var bastion = hop.host
@@ -2205,8 +2209,10 @@ final class AppModel: ObservableObject {
                     if let bastionCredential, !bastionCredential.username.isEmpty {
                         bastion.username = bastionCredential.username
                     }
-                    let cacheKey = "\(bastion.username)@\(bastion.address):\(bastion.port)"
-                    jumpKeys.append(cacheKey)
+                    let endpoint = SessionPasswordKey.endpoint(bastion.address, bastion.port)
+                    let cacheKey = SessionPasswordKey.key(user: bastion.username, address: bastion.address, port: bastion.port, via: passwordRoute)
+                    jumpKeys.append((endpoint, cacheKey))
+                    passwordRoute.append(endpoint)
                     let asked = refused == .jumpHost && (refusedEndpoint == nil || refusedEndpoint == "\(bastion.address):\(bastion.port)")
                     // A typed hop with no username: the worker's prompt asks,
                     // and `rememberJumpPassword` caches what worked under the
@@ -2242,16 +2248,17 @@ final class AppModel: ObservableObject {
             // A refused start password is not offered again from the session
             // cache (a saved credential is the user's to edit — never
             // rewritten here). The key is the one it was looked up under.
-            let targetKey = "\(host.username)@\(host.address):\(host.port)"
+            controller.passwordRoute = passwordRoute
+            let targetKey = SessionPasswordKey.key(user: host.username, address: host.address, port: host.port, via: passwordRoute)
             controller.onConfiguredPasswordRefused = { [weak self, weak controller] side in
                 guard let self else { return }
                 switch side {
                 case .target: self.passwordCache.removeValue(forKey: targetKey)
                 case .jumpHost:
                     // The hop that refused it, of several; all of them when the worker did not say.
-                    let refusedHop = controller?.configuredRefusedJump.map { ":\($0.host):\($0.port)" }
-                    for key in jumpKeys where refusedHop.map({ key.hasSuffix("@" + $0.dropFirst()) }) ?? true {
-                        self.passwordCache.removeValue(forKey: key)
+                    let refusedHop = controller?.configuredRefusedJump.map { SessionPasswordKey.endpoint($0.host, $0.port) }
+                    for hop in jumpKeys where refusedHop.map({ hop.endpoint == $0 }) ?? true {
+                        self.passwordCache.removeValue(forKey: hop.key)
                     }
                 }
             }
@@ -2424,14 +2431,24 @@ final class AppModel: ObservableObject {
 
     /// A jump host's accepted password: cached for the bastion's endpoint
     /// only. No recent, no username change — the tab's host is the target.
-    func rememberJumpPassword(_ password: String, forUser user: String, address: String, port: Int) {
-        guard !password.isEmpty else { return }
-        passwordCache["\(user)@\(address):\(port)"] = password
+    /// `route` = the session's hops (`SSHTerminalController.passwordRoute`).
+    func rememberJumpPassword(_ password: String, forUser user: String, address: String, port: Int, route: [String]) {
+        guard !password.isEmpty,
+              let via = SessionPasswordKey.hops(before: SessionPasswordKey.endpoint(address, port), in: route) else { return }
+        passwordCache[SessionPasswordKey.key(user: user, address: address, port: port, via: via)] = password
     }
 
-    func rememberSessionPassword(_ password: String, forUser user: String, host: Host) {
+    /// The password typed for `host` this session, over the route it would
+    /// take now. A route that cannot be followed has none.
+    private func cachedPassword(for host: Host) -> String? {
+        guard let route = JumpTarget.route(host: host, saved: store.groups.flatMap(\.hosts), groups: store.groups) else { return nil }
+        let via = route.map { SessionPasswordKey.endpoint($0.host.address, $0.host.port) }
+        return passwordCache[SessionPasswordKey.key(user: host.username, address: host.address, port: host.port, via: via)]
+    }
+
+    func rememberSessionPassword(_ password: String, forUser user: String, host: Host, route: [String]) {
         guard !password.isEmpty else { return }
-        passwordCache["\(user)@\(host.address):\(host.port)"] = password
+        passwordCache[SessionPasswordKey.key(user: user, address: host.address, port: host.port, via: route)] = password
         var resolved = host
         resolved.username = user
         store.noteRecent(resolved)

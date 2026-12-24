@@ -1311,6 +1311,61 @@ struct VendorFingerprint {
         ]
     }()
 
+    /// Blanks LLDP system descriptions (6.2 (14)): `lldpcli show neighbors`
+    /// on Linux, `display lldp neighbor` on Huawei … print the NEIGHBOUR's
+    /// banner word for word, and a Cisco next door re-locked the session to
+    /// Cisco — on Linux that took `poweroff` off the guard's list. A
+    /// description starts at its label and runs to a blank line, a prompt or
+    /// the fourth line, whichever is first; the box's own banner after it
+    /// is read as before.
+    private struct NeighbourText {
+        private static let labels = ["sysdescr", "system description", "system descr", "sys descr", "system desc"].map { Array($0.utf8) }
+        private static let headCap = 64
+        /// The line so far, up to `headCap` bytes.
+        private var head: [UInt8] = []
+        private var lineIsBlank = true
+        /// Lines of the description still to blank, this one included.
+        private var left = 0
+        private var onLabelLine = false
+
+        mutating func pass(_ b: UInt8) -> UInt8 {
+            switch b {
+            case 0x0A:
+                left = lineIsBlank || left == 0 ? 0 : left - 1
+                head.removeAll(keepingCapacity: true)
+                lineIsBlank = true
+                onLabelLine = false
+                return b
+            case 0x0D, 0x20, 0x09:
+                if head.count < Self.headCap { head.append(b) }
+                return b
+            default:
+                break
+            }
+            lineIsBlank = false
+            if left > 0 {
+                // `sw#show version`, `<HUAWEI>`, `$ `: a prompt is this box's again.
+                guard !onLabelLine, b == 0x23 || b == 0x3E || b == 0x24 else { return 0 }
+                left = 0
+                return b
+            }
+            if b == 0x3A, head.count < Self.headCap, Self.isLabel(head) {
+                left = 4
+                onLabelLine = true
+            }
+            if head.count < Self.headCap { head.append(b) }
+            return b
+        }
+
+        /// `head` ends in a label, padded (`System description         :`) or not.
+        private static func isLabel(_ head: [UInt8]) -> Bool {
+            var end = head.count
+            while end > 0, head[end - 1] == 0x20 || head[end - 1] == 0x09 { end -= 1 }
+            return labels.contains { head[..<end].suffix($0.count).elementsEqual($0) }
+        }
+    }
+    private var neighbours = NeighbourText()
+
     /// Feed the next chunk. Returns a vendor when this chunk locks one, or
     /// replaces the current lock with a more specific family (earlier in
     /// `signatures`); nil otherwise. After the budget is spent, or once the
@@ -1330,10 +1385,11 @@ struct VendorFingerprint {
         // Search over (carry + lowercased(chunk)) so a signature that
         // straddled the previous boundary is seen whole. Non-ASCII bytes are
         // left as-is: they simply never match an ASCII signature.
+        // What a neighbour table quotes about ANOTHER box is blanked first.
         var hay = carry
         hay.reserveCapacity(carry.count + take)
         for b in bytes.prefix(take) {
-            hay.append((b >= 0x41 && b <= 0x5A) ? b + 0x20 : b)
+            hay.append(neighbours.pass((b >= 0x41 && b <= 0x5A) ? b + 0x20 : b))
         }
         // Keep the last bytes as the next carry regardless of outcome.
         if hay.count > Self.carryLen {

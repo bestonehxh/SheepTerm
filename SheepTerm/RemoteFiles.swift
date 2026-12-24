@@ -66,6 +66,11 @@ nonisolated enum DownloadCap {
     nonisolated(unsafe) static var testOverride: Int64?
     #endif
 
+    /// Whether a file of `size` announced bytes (0 = not said), or `got` so
+    /// far and `more` arriving, stays inside `cap` (ZMODEM, 6.2 (14)).
+    static func allows(size: Int, cap: Int64) -> Bool { Int64(size) <= cap }
+    static func allows(got: Int, more: Int, cap: Int64) -> Bool { Int64(got) + Int64(more) <= cap }
+
     static func bytes(for local: URL) -> Int64 {
         #if SHEEPTERM_TESTING
         if let testOverride { return testOverride }

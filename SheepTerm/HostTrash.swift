@@ -12,9 +12,10 @@ import Foundation
 /// Putting back makes NEW ids: the old ids are tombstoned for the merge-on-
 /// save and for Sync (so another Mac's stale copy cannot resurrect a deleted
 /// host), and a restored record must not be mistaken for that stale copy.
-/// What pointed at the old ids from outside (Recent, a Home tile, another
-/// group's Jump Server) is not brought back; what points INSIDE a restored
-/// group is remapped.
+/// What pointed at the old ids from outside (Recent, a Home tile) is not
+/// brought back; what points INSIDE a restored group is remapped, and the
+/// groups and hosts a deleted Jump Server served are pointed at it again
+/// (6.2 (14): they stayed cut off, or dialled the device directly).
 @MainActor enum HostTrash {
     static let days = 30
     static let fileName = "trash.json"
@@ -43,6 +44,13 @@ import Foundation
         /// so an older build still reads the file).
         var unknownGroups: [String: Data]?
         var unknownHosts: [String: Data]?
+        /// A deleted Jump Server's old id → the groups OUTSIDE this entry
+        /// that reached through it (the delete clears their setting), and the
+        /// hosts put back while it was still here. nil = none (and every
+        /// entry before 6.2 (14)). Surviving hosts need no record: they keep
+        /// naming the old id.
+        var servedGroups: [String: [UUID]]?
+        var servedHosts: [String: [UUID]]?
 
         var name: String { host?.name ?? groups.first?.name ?? "" }
         var isGroup: Bool { host == nil }
@@ -55,7 +63,8 @@ import Foundation
     static func entries(forHosts ids: Set<UUID>, in groups: [HostGroup], now: Date) -> [Entry] {
         groups.flatMap { group in
             group.hosts.filter { ids.contains($0.id) }.map {
-                Entry(deletedAt: now, origin: group.id, originPath: GroupTree.shownPath(of: group.id, in: groups), host: $0)
+                Entry(deletedAt: now, origin: group.id, originPath: GroupTree.shownPath(of: group.id, in: groups), host: $0,
+                      servedGroups: served(by: [$0.id], outside: [], in: groups))
             }
         }
     }
@@ -72,9 +81,19 @@ import Foundation
             let members = subtree.compactMap { id in groups.first { $0.id == id } }
             let parent = entry.group.parentID.flatMap { id in groups.contains { $0.id == id } ? id : nil }
             out.append(Entry(deletedAt: now, origin: parent,
-                             originPath: parent.map { GroupTree.shownPath(of: $0, in: groups) } ?? "", groups: members))
+                             originPath: parent.map { GroupTree.shownPath(of: $0, in: groups) } ?? "", groups: members,
+                             servedGroups: served(by: Set(members.flatMap(\.hosts).map(\.id)), outside: Set(subtree), in: groups)))
         }
         return out
+    }
+
+    /// The groups (not in `inside`) whose Jump Server is one of `hosts`.
+    private static func served(by hosts: Set<UUID>, outside inside: Set<UUID>, in groups: [HostGroup]) -> [String: [UUID]]? {
+        var out: [String: [UUID]] = [:]
+        for group in groups where !inside.contains(group.id) {
+            if let jump = group.jumpHostID, hosts.contains(jump) { out[jump.uuidString, default: []].append(group.id) }
+        }
+        return out.isEmpty ? nil : out
     }
 
     /// `entry` with what `extras` keeps for its host, groups and their hosts.
@@ -118,7 +137,8 @@ import Foundation
 
     /// `restored`, plus the entry's kept unknown keys (`Entry.unknownGroups`
     /// / `unknownHosts`) under the NEW ids, for the store to write back.
-    static func restoring(_ entry: Entry, into groups: [HostGroup]) -> (groups: [HostGroup], unknown: UnknownFields.Extras) {
+    /// `ids`: every group and host that came back, old id → new.
+    static func restoring(_ entry: Entry, into groups: [HostGroup]) -> (groups: [HostGroup], unknown: UnknownFields.Extras, ids: [UUID: UUID]) {
         var out = groups
         func unknown(groups groupIDs: [UUID: UUID], hosts hostIDs: [UUID: UUID]) -> UnknownFields.Extras {
             var extras = UnknownFields.Extras()
@@ -141,9 +161,10 @@ import Foundation
                 let name = freeName(wanted.isEmpty ? host.name : wanted, under: nil, in: out)
                 out.append(HostGroup(name: name, hosts: [host]))
             }
-            return (out, unknown(groups: [:], hosts: [old: host.id]))
+            relink(&out, entry, hostIDs: [old: host.id])
+            return (out, unknown(groups: [:], hosts: [old: host.id]), [old: host.id])
         }
-        guard let root = entry.groups.first else { return (out, UnknownFields.Extras()) }
+        guard let root = entry.groups.first else { return (out, UnknownFields.Extras(), [:]) }
         // `uniquingKeysWith`, not `uniqueKeysWithValues`: a damaged file with one id twice must not trap.
         let groupIDs = Dictionary(entry.groups.map { ($0.id, UUID()) }, uniquingKeysWith: { first, _ in first })
         let hostIDs = Dictionary(entry.groups.flatMap(\.hosts).map { ($0.id, UUID()) }, uniquingKeysWith: { first, _ in first })
@@ -173,7 +194,59 @@ import Foundation
             }
             out.append(group)
         }
-        return (out, unknown(groups: groupIDs, hosts: hostIDs))
+        relink(&out, entry, hostIDs: hostIDs)
+        return (out, unknown(groups: groupIDs, hosts: hostIDs), groupIDs.merging(hostIDs) { first, _ in first })
+    }
+
+    /// Points what a restored Jump Server served at its new id: hosts that
+    /// still name the old one, and recorded groups / hosts that name none now
+    /// (one given another way since is left alone).
+    private static func relink(_ groups: inout [HostGroup], _ entry: Entry, hostIDs: [UUID: UUID]) {
+        for (old, new) in hostIDs {
+            let servedGroups = Set(entry.servedGroups?[old.uuidString] ?? [])
+            let servedHosts = Set(entry.servedHosts?[old.uuidString] ?? [])
+            for g in groups.indices {
+                if groups[g].jumpHostID == nil, servedGroups.contains(groups[g].id) { groups[g].jumpHostID = new }
+                for h in groups[g].hosts.indices {
+                    let host = groups[g].hosts[h]
+                    if host.jumpHostID == old || (host.jumpHostID == nil && host.jumpSpecValue == nil && servedHosts.contains(host.id)) {
+                        groups[g].hosts[h].jumpHostID = new
+                    }
+                }
+            }
+        }
+    }
+
+    /// The rest of the trash once `restored` came back under `ids`: a
+    /// bastion and its switches deleted together are one entry each, and
+    /// must find each other in whichever order they are put back.
+    static func following(_ rest: [Entry], restored: Entry, ids: [UUID: UUID]) -> [Entry] {
+        rest.map { entry in
+            var copy = entry
+            func moved(_ jump: UUID?) -> UUID? { jump.map { ids[$0] ?? $0 } }
+            // The bastion came back first: what is still here names its new id.
+            if var host = copy.host { host.jumpHostID = moved(host.jumpHostID); copy.host = host }
+            copy.groups = copy.groups.map { group in
+                var group = group
+                group.jumpHostID = moved(group.jumpHostID)
+                group.hosts = group.hosts.map { var host = $0; host.jumpHostID = moved(host.jumpHostID); return host }
+                return group
+            }
+            // The bastion is still here: remember who came back without it.
+            let here = Set((entry.host.map { [$0] } ?? entry.groups.flatMap(\.hosts)).map(\.id))
+            var servedGroups = copy.servedGroups?.mapValues { $0.map { ids[$0] ?? $0 } } ?? [:]
+            var servedHosts = copy.servedHosts ?? [:]
+            for host in restored.host.map({ [$0] }) ?? restored.groups.flatMap(\.hosts) {
+                if let jump = host.jumpHostID, here.contains(jump), let new = ids[host.id] { servedHosts[jump.uuidString, default: []].append(new) }
+            }
+            for group in restored.groups {
+                if let jump = group.jumpHostID, here.contains(jump), let new = ids[group.id],
+                   servedGroups[jump.uuidString]?.contains(new) != true { servedGroups[jump.uuidString, default: []].append(new) }
+            }
+            copy.servedGroups = servedGroups.isEmpty ? nil : servedGroups
+            copy.servedHosts = servedHosts.isEmpty ? nil : servedHosts
+            return copy
+        }
     }
 
     private static func holdsHost(_ id: UUID, in groups: [HostGroup]) -> Bool {

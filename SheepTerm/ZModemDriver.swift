@@ -57,7 +57,7 @@ import AppKit
     private var signOffUntil = 0.0
     private var timer: Timer?
     private var lastHUD = 0.0
-    private var incoming: (handle: FileHandle, part: URL, name: String, size: Int, got: Int)?
+    private var incoming: (handle: FileHandle, part: URL, name: String, size: Int, got: Int, cap: Int64)?
     private var landed: [String] = []
     /// Largest file sent: it is read whole, and a position is 32 bits.
     static let maxSendBytes = 1 << 30
@@ -262,7 +262,13 @@ import AppKit
                 discardIncoming()
                 openIncoming(name: name, size: size)
             case .fileData(let bytes):
-                guard incoming != nil else { continue }
+                guard let file = incoming else { continue }
+                // The size it announced binds nothing: a sender that never
+                // stops must not fill the Mac's disk.
+                guard DownloadCap.allows(got: file.got, more: bytes.count, cap: file.cap) else {
+                    stop(reason: Self.noRoom)
+                    return
+                }
                 do {
                     try incoming?.handle.write(contentsOf: Data(bytes))
                     incoming?.got += bytes.count
@@ -352,18 +358,25 @@ import AppKit
 
     // MARK: The file being received
 
+    private static let noRoom = "ZMODEM: not enough free space in Downloads — transfer ended"
+
     private func openIncoming(name: String, size: Int) {
         let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Downloads")
         let safe = ZModem.safeFileName(name)
         // Written beside its place under a hidden name, moved in when whole.
         let part = folder.appendingPathComponent(".\(safe).\(UUID().uuidString.prefix(8)).sheepterm-part")
+        let cap = DownloadCap.bytes(for: part)
+        guard DownloadCap.allows(size: size, cap: cap) else {
+            stop(reason: Self.noRoom)
+            return
+        }
         guard FileManager.default.createFile(atPath: part.path, contents: nil),
               let handle = try? FileHandle(forWritingTo: part) else {
             stop(reason: "ZMODEM: could not create a file in Downloads — transfer ended")
             return
         }
-        incoming = (handle, part, safe, size, 0)
+        incoming = (handle, part, safe, size, 0, cap)
     }
 
     private func closeIncoming(keep: Bool) {

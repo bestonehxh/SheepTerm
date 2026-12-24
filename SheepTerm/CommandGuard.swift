@@ -518,6 +518,16 @@ public nonisolated enum HeldKeys {
         key == [0x0D] || key == [0x0D, 0x0A] || key == [0x0A]
     }
 
+    /// Text that carries its own line break but arrived as a keystroke:
+    /// Dictation's "reload new line", an input method or an accessibility
+    /// typer committing several lines at once (6.2 (14)). It runs what it
+    /// spells, so it is reviewed like a paste. An escape sequence (⌥Return,
+    /// a kitty key) is a key, not text.
+    public static func isTextWithReturn(_ key: [UInt8]) -> Bool {
+        guard !isReturn(key), key.first != 0x1B else { return false }
+        return key.contains { $0 == 0x0D || $0 == 0x0A }
+    }
+
     public static func release(_ keys: [[UInt8]]) -> (now: [[UInt8]], again: [[UInt8]]) {
         guard let first = keys.firstIndex(where: isReturn) else { return (keys, []) }
         return (Array(keys[...first]), Array(keys[(first + 1)...]))

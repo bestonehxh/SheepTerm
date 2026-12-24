@@ -209,10 +209,96 @@ nonisolated func pingStreamArguments(for address: String, interval: Double, time
     return ["-c", count, "-i", wait, "-W", "\(max(1, Int((timeout * 1000).rounded())))", address]
 }
 
+/// The packet number of a reply line.
+nonisolated func pingSequence(_ line: String) -> Int? {
+    guard let range = line.range(of: "icmp_seq=") else { return nil }
+    return Int(line[range.upperBound...].prefix(while: \.isNumber))
+}
+
+/// Which packets of an IPv6 run are lost (6.2 (14)). ping6 prints nothing
+/// for one, so a loss is read from what is missing: a gap in the replies'
+/// numbers, and — while nothing arrives — the packets whose reply is
+/// overdue. The watchdog used to report ONE loss per spell of silence and
+/// start over: every other packet lost showed 0 %, a dead target a third of
+/// its losses. Pure; times are seconds on one monotonic clock.
+nonisolated struct PingLossLedger {
+    let interval: Double
+    let wait: Double
+    /// Every packet up to here has its verdict.
+    private var settled = -1
+    private var lastReply = -1
+    /// Packet `baseSequence` went out no later than `baseTime`.
+    private var baseSequence = -1
+    private var baseTime: Double
+
+    init(interval: Double, wait: Double, now: Double) {
+        self.interval = max(0.1, interval)
+        self.wait = wait
+        baseTime = now - self.interval
+    }
+
+    /// A reply to `sequence`: the losses to report before it.
+    mutating func reply(_ sequence: Int, now: Double) -> Int {
+        // Out of order: its place was already counted, the order is not redone.
+        guard sequence > lastReply else { return 0 }
+        let missing = max(0, sequence - settled - 1)
+        // Also DOWN to it: the clock ran ahead of ping6's own timer.
+        settled = sequence
+        lastReply = sequence
+        baseSequence = sequence
+        baseTime = now
+        return missing
+    }
+
+    /// ping6 said itself that a packet failed.
+    mutating func failed() { settled += 1 }
+
+    /// The losses that fell due by `now`.
+    mutating func overdue(now: Double) -> Int {
+        let sent = baseSequence + Int(((now - baseTime - wait) / interval).rounded(.down))
+        guard sent > settled else { return 0 }
+        let due = sent - settled
+        settled = sent
+        // Far more than one look apart: this process was not running (the
+        // Mac slept), and neither was ping6. Not an outage.
+        return Double(due) * interval > 5 + interval ? 1 : due
+    }
+}
+
 private nonisolated final class PingStreamState: @unchecked Sendable {
     private let lock = NSLock()
     private var lastVerdict = ContinuousClock.now
     private var header = ""
+    /// IPv6 only: ping6 does not report a lost packet.
+    private var ledger: PingLossLedger?
+
+    init(ledger: PingLossLedger?) { self.ledger = ledger }
+
+    static func now() -> Double { ProcessInfo.processInfo.systemUptime }
+
+    var countsGaps: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return ledger != nil
+    }
+
+    /// The losses a verdict line reveals, to report before it (IPv4: none).
+    func losses(before line: String, isSuccess: Bool) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        guard isSuccess, let sequence = pingSequence(line) else {
+            if !isSuccess { ledger?.failed() }
+            return 0
+        }
+        return ledger?.reply(sequence, now: Self.now()) ?? 0
+    }
+
+    func overdueLosses() -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return ledger?.overdue(now: Self.now()) ?? 0
+    }
+
+    func lossResult(for address: String) -> PingResult {
+        PingResult(isSuccess: false, resolvedIP: headerIP, latency: nil, message: "Request timeout for \(address)")
+    }
 
     var headerIP: String {
         lock.lock(); defer { lock.unlock() }
@@ -287,6 +373,7 @@ private nonisolated final class PingLineReader: @unchecked Sendable {
                 state.setHeaderIP(ip)
             case .result(let result):
                 state.markVerdict()
+                for _ in 0..<state.losses(before: line, isSuccess: result.isSuccess) { onResult(state.lossResult(for: address)) }
                 onResult(result)
             case nil:
                 break
@@ -311,7 +398,9 @@ nonisolated final class PingStream: @unchecked Sendable {
         results = stream
         self.continuation = continuation
 
-        let state = PingStreamState()
+        let ledger = address.contains(":")
+            ? PingLossLedger(interval: interval, wait: max(timeout, 1.0), now: PingStreamState.now()) : nil
+        let state = PingStreamState(ledger: ledger)
         let reader = PingLineReader(address: address, state: state) { result in
             continuation.yield(result)
         }
@@ -321,7 +410,7 @@ nonisolated final class PingStream: @unchecked Sendable {
             pipe: reader.pipe
         )
 
-        // Backstop, and the only reply timeout on IPv6: if no line has settled a
+        // Backstop on IPv4 (IPv6: `PingLossLedger`): if no line has settled a
         // packet for longer than one interval plus the reply deadline, report the
         // loss ourselves rather than letting the row sit on a stale "OK".
         let quietLimit = Duration.seconds(interval + max(timeout, 1.0))
@@ -330,11 +419,13 @@ nonisolated final class PingStream: @unchecked Sendable {
             while !Task.isCancelled {
                 try? await Task.sleep(for: tick)
                 guard !Task.isCancelled else { return }
+                if state.countsGaps {
+                    for _ in 0..<state.overdueLosses() { continuation.yield(state.lossResult(for: address)) }
+                    continue
+                }
                 guard state.hasBeenQuiet(longerThan: quietLimit) else { continue }
                 state.markVerdict()
-                continuation.yield(PingResult(isSuccess: false, resolvedIP: state.headerIP,
-                                              latency: nil,
-                                              message: "Request timeout for \(address)"))
+                continuation.yield(state.lossResult(for: address))
             }
         }
 

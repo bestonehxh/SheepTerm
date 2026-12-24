@@ -878,6 +878,18 @@ final class SessionTerminalHost {
             NSSound.beep()
             return false
         }
+        // Dictated (or otherwise committed) text with a line break in it runs
+        // by itself: the paste road reviews it — Safe Paste, the guard, the
+        // cleaning (6.2 (14)). It is not the clipboard's, so the planted-
+        // clipboard question is not asked about it.
+        if typed, HeldKeys.isTextWithReturn(bytes) {
+            keystrokePending = false
+            let confirmed = plantedPasteConfirmed
+            plantedPasteConfirmed = true
+            defer { plantedPasteConfirmed = confirmed }
+            terminalView.pasteText(String(decoding: bytes, as: UTF8.self))
+            return false
+        }
         // ⌃J (LF) runs the line too on IOS, VRP and a shell.
         guard typed, HeldKeys.isReturn(bytes), commandGuardActive else { return true }
         let row = cursorLine()

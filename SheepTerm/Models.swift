@@ -1957,6 +1957,38 @@ enum ConnectParser {
 /// behind a bastion of its own: `route` follows the chain to the first hop
 /// (at most `maxHops`; a loop or a longer chain is `.invalid`). A typed
 /// bastion may be a list, `user@a,user@b` — first hop first, as `ssh -J`.
+/// The key a typed password is kept under for the session (6.2 (14)): the
+/// login AND the way there. Two customers' sites reuse the same private
+/// addresses, so `admin@10.0.0.1:22` behind bastion A and behind bastion B
+/// are two devices, and one's password must never be offered to the other
+/// (`JumpRouteMemo` keeps the same rule inside one run). A device reached
+/// directly keeps the plain `user@address:port`.
+nonisolated enum SessionPasswordKey {
+    private static let viaMark = "|via "
+
+    static func endpoint(_ address: String, _ port: Int) -> String { "\(address):\(port)" }
+
+    /// `via` = the hops before it, the first one connected to first.
+    static func key(user: String, address: String, port: Int, via: [String]) -> String {
+        let login = "\(user)@\(endpoint(address, port))"
+        return via.isEmpty ? login : login + viaMark + via.map { $0.lowercased() }.joined(separator: ">")
+    }
+
+    /// The hops before `endpoint` in `route`. nil = it is not in it exactly
+    /// once: which of the two took the password is not known, so it is not kept.
+    static func hops(before endpoint: String, in route: [String]) -> [String]? {
+        let places = route.indices.filter { route[$0] == endpoint }
+        guard places.count == 1 else { return nil }
+        return Array(route[..<places[0]])
+    }
+
+    /// Whether `key` is this login's, whatever the route (forgetting it).
+    static func isLogin(_ key: String, user: String, address: String, port: Int) -> Bool {
+        let login = "\(user)@\(endpoint(address, port))"
+        return key == login || key.hasPrefix(login + viaMark)
+    }
+}
+
 enum JumpTarget: Equatable {
     case none
     case saved(Host)
@@ -3793,7 +3825,7 @@ final class HostStore: ObservableObject {
         // a later save would write the group AND leave "Restore" offering a
         // second copy (or, at quit, it would be in neither).
         guard !hasUnsavedGroups else { groups = before; return }
-        trash.removeAll { $0.id == id }
+        trash = HostTrash.following(trash.filter { $0.id != id }, restored: entry, ids: restoring.ids)
         writeTrash()
         // A top-level group that came back (new id) goes to the workspace
         // it was deleted from; when that is gone or was never recorded, to

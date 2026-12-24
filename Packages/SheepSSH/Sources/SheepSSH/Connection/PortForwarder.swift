@@ -391,7 +391,10 @@ public final class PortForwarder {
             try readFromSocket(t, connection: connection, unsentBytes: unsentBytes)
             guard t.isLive else { continue }
             // Both directions done: the channel goes, the socket with it.
-            if t.socketEOF, t.channelEOF, t.toSocket.isEmpty, let channel = t.channel {
+            // Not while an upload still waits for the peer's window: CLOSE
+            // stops `flush`, and the far end got a stream cut short (6.2 (14);
+            // WINDOW_ADJUST brings us back here).
+            if t.socketEOF, t.channelEOF, t.toSocket.isEmpty, let channel = t.channel, connection.pendingOutput(channel) == 0 {
                 release(t)
                 try connection.close(channel)
             }

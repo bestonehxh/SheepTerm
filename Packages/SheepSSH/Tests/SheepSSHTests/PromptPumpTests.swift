@@ -41,6 +41,50 @@ final class PromptPumpTests: XCTestCase {
         return n > 0 ? Array(b[0..<n]) : []
     }
 
+    /// 6.2 (14): the server half-closes first, then the client uploads more
+    /// than the window left and closes. CLOSE went out at once and the rest
+    /// of the upload was never sent.
+    func testAnUploadWaitingForTheWindowIsSentBeforeClose() throws {
+        let (c, t) = helper.connection()
+        let port = freePort()
+        let rule = ForwardRule.local(bindPort: port, host: "sink.lab", port: 9)
+        let forwarder = PortForwarder(rules: [rule])
+        defer { forwarder.closeAll() }
+        XCTAssertEqual(forwarder.start(), [rule])
+        let client = dial(port)
+        var packets: [[UInt8]] = []
+        XCTAssertTrue(waitFor { try? forwarder.pump(connection: c); packets += helper.sent(t); return packets.contains { $0.first == 90 } })
+        var r = SSHReader(packets.first { $0.first == 90 }!, from: 1)
+        _ = try r.readString()
+        let id = try r.readUInt32()
+        // Confirmed with a window of 10 bytes.
+        var ok = SSHWriter()
+        ok.writeByte(91); ok.writeUInt32(id); ok.writeUInt32(9); ok.writeUInt32(10); ok.writeUInt32(32 * 1024)
+        try c.handle(ok.bytes)
+        _ = c.takeEvents()
+        try forwarder.channelOpened(id, connection: c)
+        try c.handle([96] + withUnsafeBytes(of: id.bigEndian, Array.init))
+        _ = c.takeEvents()
+        forwarder.channelEOF(id)
+        let upload = (0..<1000).map { UInt8($0 % 251) }
+        XCTAssertEqual(Darwin.write(client, upload, upload.count), upload.count)
+        close(client)
+        packets = []
+        for _ in 0..<20 { try forwarder.pump(connection: c); packets += helper.sent(t); usleep(5_000) }
+        XCTAssertFalse(packets.contains { $0.first == 97 }, "no CLOSE while 990 bytes wait for the window")
+        var adjust = SSHWriter()
+        adjust.writeByte(93); adjust.writeUInt32(id); adjust.writeUInt32(100_000)
+        try c.handle(adjust.bytes)
+        for _ in 0..<5 { try forwarder.pump(connection: c); packets += helper.sent(t) }
+        let sent = packets.flatMap { p -> [UInt8] in
+            guard p.first == 94 else { return [] }
+            var r = SSHReader(p, from: 1); _ = try? r.readUInt32(); return (try? r.readString()) ?? []
+        }
+        XCTAssertEqual(sent, upload, "the whole upload")
+        XCTAssertEqual(packets.map { $0.first }.suffix(2), [96, 97], "then EOF, then CLOSE")
+        XCTAssertEqual(forwarder.activeTunnels, 0)
+    }
+
     /// A SOCKS5 client that waits for the method reply before its request
     /// (curl, browsers): the reply is made while READING the client, after
     /// this pass's write — the client then says nothing until it gets it.

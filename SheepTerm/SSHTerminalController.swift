@@ -195,6 +195,9 @@ final class SSHTerminalController: NSObject {
     private(set) var refusedJump: JumpHop?
     /// The hop whose START password (a saved or cached one) was just refused.
     private(set) var configuredRefusedJump: JumpHop?
+    /// The hops' endpoints this session was opened over, first hop first:
+    /// what its typed passwords are filed under (`SessionPasswordKey`).
+    var passwordRoute: [String] = []
 
     init(host: Host, password: String?, keys: SessionKeys = SessionKeys(), jump: JumpHop? = nil, jumpUnresolved: Bool = false,
          reusingLogger: SessionLogger? = nil) {
@@ -401,15 +404,17 @@ final class SSHTerminalController: NSObject {
                 guard let self else { return }
                 self.didAuthenticateWithPassword = true
                 self.host.username = user
-                AppModel.shared.rememberSessionPassword(password, forUser: user, host: self.host)
+                AppModel.shared.rememberSessionPassword(password, forUser: user, host: self.host, route: self.passwordRoute)
             }
         }
-        worker.onJumpPasswordWorked = { hop, user, password in
+        worker.onJumpPasswordWorked = { [weak self] hop, user, password in
             DispatchQueue.main.async {
+                guard let self else { return }
                 // The bastion's login goes under the bastion's own key (the
                 // hop that took it, of several) — and nowhere near this
                 // tab's host, username or recents.
-                AppModel.shared.rememberJumpPassword(password, forUser: user, address: hop.host, port: hop.port)
+                AppModel.shared.rememberJumpPassword(password, forUser: user, address: hop.host, port: hop.port,
+                                                      route: self.passwordRoute)
             }
         }
         worker.usernamePrompt = { [weak self] prompt in
