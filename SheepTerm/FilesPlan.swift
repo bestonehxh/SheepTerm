@@ -10,7 +10,7 @@ nonisolated enum FilesPlan {
     static func transferURL(proto: String, address: String, port: String, username: String) -> String? {
         let host = address.trimmingCharacters(in: .whitespaces)
         let user = proto == "tftp" ? "" : username.trimmingCharacters(in: .whitespaces)
-        guard !host.isEmpty, !host.contains(where: { $0.isWhitespace || $0 == "/" || $0 == "@" }),
+        guard !host.isEmpty, !host.contains(where: { $0.isWhitespace || "/@?#".contains($0) }),
               !user.contains(where: { $0.isWhitespace || $0 == "@" || $0 == ":" || $0 == "/" }) else { return nil }
         let portText = port.trimmingCharacters(in: .whitespaces)
         if !portText.isEmpty { guard let p = Int(portText), (1...65535).contains(p) else { return nil } }
@@ -19,7 +19,9 @@ nonisolated enum FilesPlan {
         if host.contains(":") && !host.hasPrefix("["),
            host.filter({ $0 == ":" }).count < 2 || !ConnectParser.looksLikeIPv6(host) { return nil }
         let bracketed = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
-        return "\(proto)://\(user.isEmpty ? "" : user + "@")\(bracketed)\(portText.isEmpty ? "" : ":" + portText)"
+        // Read as a link again: what means something else there is escaped.
+        let name = user.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "%?#;").inverted) ?? user
+        return "\(proto)://\(name.isEmpty ? "" : name + "@")\(bracketed)\(portText.isEmpty ? "" : ":" + portText)"
     }
 
 

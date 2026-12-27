@@ -209,10 +209,14 @@ nonisolated enum PingPlan {
         return trimmed.isEmpty ? nil : String(trimmed.prefix(maxRowName))
     }
 
+    /// The kinds of host that have an address to ping: the sidebar offers Ping
+    /// on them, and their names name a row (`savedName`).
+    static func canPing(_ kind: ConnectionKind) -> Bool { kind == .ssh || kind == .telnet || kind.isRemoteDesktop }
+
     /// The saved host's name for an address (case-insensitive), else nil.
-    static func savedName(for address: String, in saved: [(name: String, address: String)]) -> String? {
+    static func savedName(for address: String, in saved: [Host]) -> String? {
         let key = address.lowercased()
-        return saved.first { $0.address.lowercased() == key && !$0.name.isEmpty }?.name
+        return saved.first { canPing($0.kind) && $0.address.lowercased() == key && !$0.name.isEmpty }?.name
     }
 
     // MARK: Status

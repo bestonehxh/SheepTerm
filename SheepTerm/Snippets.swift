@@ -17,25 +17,25 @@ nonisolated struct Snippet: Identifiable, Codable, Hashable, Sendable {
     /// CR, which is what a terminal's Return sends).
     var payload: String { sendReturn ? text + "\n" : text }
 
+    /// Something is typed besides the Return. A text of nothing but dropped
+    /// characters (stored by an older build, or variables left empty) would
+    /// run whatever is already on the device's line.
+    var hasCommand: Bool {
+        let cleaned = PasteHygiene.cleaned(text)
+        return sendReturn ? SnippetFormPlan.canCommit(text: cleaned) : !cleaned.isEmpty
+    }
+
     /// The synthesized Codable's keys, listed so `UnknownFields` can keep the
     /// ones a newer build adds. A new field goes here too.
     enum CodingKeys: String, CodingKey, CaseIterable { case id, name, text, sendReturn }
 }
 
 /// Edit Snippets' form (`SnippetsSheet`): nothing typed there is lost unless
-/// the user chooses so (Esc, Cancel Edit). Done used to hold Return and close
-/// the sheet over a half-typed snippet or an open edit, dropping it.
+/// the user chooses so (Esc, Delete). There is no Save button: Done, ＋ and
+/// picking another snippet all keep what was typed, by the one rule (`done`).
 nonisolated enum SnippetFormPlan {
-    /// What Done does.
+    /// What Done does (and ＋ or picking another snippet, `.close` = go on).
     enum Done: Equatable { case close, commitThenClose, stay }
-
-    /// Return belongs to Add/Save while there is something to write
-    /// (`isPending`); otherwise to Done. An edit left as it was is Done: Save
-    /// there rewrote snippets.json for nothing and left the sheet up
-    /// (review 6.1 (62)).
-    static func returnCommits(editing: Snippet?, name: String, text: String, sendReturn: Bool) -> Bool {
-        isPending(editing: editing, name: name, text: text, sendReturn: sendReturn)
-    }
 
     /// Something in the form that is not in the list: new text, or an edit
     /// that changed the snippet. An edit left as it was is not — Done then
@@ -45,8 +45,8 @@ nonisolated enum SnippetFormPlan {
         return !blank(name) || !blank(text)
     }
 
-    /// Add/Save's own rule: a command to send.
-    static func canCommit(text: String) -> Bool { !blank(text) }
+    /// What a snippet needs: a command to send, once cleaned as it is stored.
+    static func canCommit(text: String) -> Bool { !blank(PasteHygiene.cleaned(text)) }
 
     static func done(editing: Snippet?, name: String, text: String, sendReturn: Bool) -> Done {
         guard isPending(editing: editing, name: name, text: text, sendReturn: sendReturn) else { return .close }
@@ -58,6 +58,20 @@ nonisolated enum SnippetFormPlan {
     static func commitAdds(editing: Snippet?, existing: [Snippet]) -> Bool {
         guard let editing else { return true }
         return !existing.contains { $0.id == editing.id }
+    }
+
+    /// An edit of a snippet that is still listed: only the fields changed in
+    /// the form (against `editing`, the snippet as it was shown) are written
+    /// over `now`, what the list holds since; the others may have come from
+    /// Sync meanwhile. Compared as they are stored.
+    @MainActor static func merged(editing: Snippet, now: Snippet, name: String, text: String, sendReturn: Bool) -> Snippet {
+        let was = SnippetCodec.normalised(editing)
+        let typed = SnippetCodec.normalised(Snippet(name: name, text: text, sendReturn: sendReturn))
+        var out = now
+        if typed.name != was.name { out.name = typed.name }
+        if typed.text != was.text { out.text = typed.text }
+        if sendReturn != editing.sendReturn { out.sendReturn = sendReturn }
+        return out
     }
 
     private static func blank(_ value: String) -> Bool {
@@ -77,6 +91,12 @@ nonisolated enum CommandSendPlan {
     static func split(_ payload: String) -> (body: String, thenReturn: Bool) {
         guard payload.hasSuffix("\n") else { return (payload, false) }
         return (String(payload.dropLast()), true)
+    }
+
+    /// `text` on one line, for a line typed without Return (Command History):
+    /// a line break of any kind becomes a space, so no two words are joined.
+    static func oneLine(_ text: String) -> String {
+        PasteHygiene.cleaned(text).replacingOccurrences(of: "\n", with: " ")
     }
 
     /// The bytes of the separate Return.
@@ -138,26 +158,45 @@ nonisolated enum CommandSendPlan {
     }
 }
 
+/// The search box over a list of snippets (Send Snippet…, Broadcast ▸ Insert
+/// Snippet): every word somewhere in the name or the command, any case, in
+/// the list's own order. Same rule as Command History's filter.
+nonisolated enum SnippetSearch {
+    static func matches(_ snippets: [Snippet], _ query: String) -> [Snippet] {
+        let words = query.lowercased().split(whereSeparator: \.isWhitespace)
+        guard !words.isEmpty else { return snippets }
+        return snippets.filter { snippet in
+            let text = (snippet.name + "\n" + snippet.text).lowercased()
+            return words.allSatisfy { text.contains($0) }
+        }
+    }
+
+    /// The command on one line, as the lists show it.
+    static func oneLine(_ snippet: Snippet) -> String {
+        BroadcastPlan.lines(snippet.text).joined(separator: " ⏎ ")
+    }
+}
+
 // MainActor (not `nonisolated`): `ConfigurationHygiene.cleanedName` is main-actor bound.
 enum SnippetCodec {
     /// Same hygiene every other name in the app gets: control characters
     /// out, ends trimmed, length capped; an empty result gets a placeholder.
     static func cleanedName(_ raw: String) -> String {
         let cleaned = ConfigurationHygiene.cleanedName(raw)
-        return cleaned.isEmpty ? "Unnamed Snippet" : cleaned
+        return cleaned.isEmpty ? String(localized: "Unnamed Snippet") : cleaned
     }
 
-    /// Normalise what the editor hands over: name cleaned, CR LF / CR folded
-    /// to LF so the stored text is one shape, trailing newlines dropped (the
-    /// `sendReturn` switch owns the final Return), and every control
-    /// character but Tab and LF removed — a command has no use for ESC or
-    /// C1 controls, and a snippets.json (or a restored backup) that carried
-    /// one could otherwise type an escape sequence straight into a device.
+    /// Normalise what the editor hands over: name cleaned, every line break
+    /// (CR LF, CR, U+2028, U+2029, NEL) folded to LF so the stored text is one
+    /// shape, trailing newlines dropped (the `sendReturn` switch owns the
+    /// final Return), and every control character but Tab and LF removed — a
+    /// command has no use for ESC or C1 controls, and a snippets.json (or a
+    /// restored backup) that carried one could otherwise type an escape
+    /// sequence straight into a device.
     static func normalised(_ snippet: Snippet) -> Snippet {
         var out = snippet
         out.name = cleanedName(snippet.name)
-        var text = snippet.text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-        text = commandText(text)
+        var text = PasteHygiene.cleaned(snippet.text)
         while text.hasSuffix("\n") { text.removeLast() }
         out.text = text
         return out
@@ -200,6 +239,8 @@ nonisolated enum BroadcastPlan {
         var kind: ConnectionKind
         /// The tab's status line; nil while connecting.
         var status: String?
+        /// Dropped, with an automatic reconnect on its way.
+        var willReconnect = false
 
         /// A live remote session. A local shell is left out on purpose (a
         /// broadcast is for devices), and so is a tab that is connecting,
@@ -208,6 +249,12 @@ nonisolated enum BroadcastPlan {
         var eligible: Bool {
             guard kind.isDeviceSession, let status else { return false }
             return !status.hasPrefix("disconnected") && !status.hasPrefix("reconnect")
+        }
+
+        /// A device tab on its way up: logging in, or about to connect again.
+        var isComing: Bool {
+            guard kind.isDeviceSession, let status else { return kind.isDeviceSession }
+            return status.hasPrefix("reconnect") || (willReconnect && status == "disconnected")
         }
     }
 
@@ -220,8 +267,8 @@ nonisolated enum BroadcastPlan {
     /// ticked AND eligible tab. Empty text or no ticks = nothing.
     static func sends(text: String, to ticked: Set<UUID>, among tabs: [Candidate]) -> [(id: UUID, payload: String)] {
         // One line: controls out (same rule as a snippet), then only what is
-        // before the first newline — a pasted paragraph is not a broadcast.
-        let cleaned = SnippetCodec.commandText(text)
+        // before the first line break — a pasted paragraph is not a broadcast.
+        let cleaned = PasteHygiene.cleaned(text)
         let firstLine = cleaned.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
         let line = firstLine.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !line.isEmpty, !ticked.isEmpty else { return [] }
@@ -231,11 +278,41 @@ nonisolated enum BroadcastPlan {
     /// Several commands (6.1 (46)): every non-blank line of the cleaned text,
     /// in order. One line = the old Send (`sends`); two or more go to each
     /// tab one at a time, each waiting for its own device (the Safe Paste
-    /// pacer, `SessionTerminalHost.sendPacedLines`).
+    /// pacer, `SessionTerminalHost.sendPacedLines`). `PasteHygiene.cleaned`,
+    /// not `commandText`: the box shows a line break for CR and U+2028 too,
+    /// and dropping one would join two commands into one.
     static func lines(_ text: String) -> [String] {
-        SnippetCodec.commandText(text).split(separator: "\n", omittingEmptySubsequences: true)
+        PasteHygiene.cleaned(text).split(separator: "\n", omittingEmptySubsequences: true)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
+    }
+
+    /// The ticks once the list reads `now`. One device = nothing to choose, so
+    /// it ticks itself: the first tab the sheet ever lists (`seen` = the ones
+    /// listed before), alone, with no other device tab still on its way up
+    /// (`coming`). Every other tick is the user's. After a drop the first tab
+    /// back is not the only device, it is only the fastest one.
+    static func ticks(_ ticked: Set<UUID>, seen: Set<UUID>, now: [UUID], coming: Bool) -> Set<UUID> {
+        seen.isEmpty && !coming && now.count == 1 ? ticked.union(now) : ticked
+    }
+
+    /// The ticks once tabs have reconnected: a reconnect gives a tab a new id,
+    /// and its tick goes with it. Any other id stays as it is.
+    static func following(_ ticked: Set<UUID>, _ moves: AISessionMoves) -> Set<UUID> {
+        Set(ticked.map(moves.current))
+    }
+
+    /// The bar's report stays when a press reached no tab because the ones it
+    /// was for (`asked`) are still taking an earlier press's lines (`running`).
+    static func keepsReport(sent: Int, asked: Set<UUID>, running: Set<UUID>) -> Bool {
+        sent == 0 && !asked.isDisjoint(with: running)
+    }
+
+    /// A snippet put into the box: on its own line(s) after what is there.
+    static func inserting(_ snippet: String, into text: String) -> String {
+        guard !lines(snippet).isEmpty else { return text }
+        guard !lines(text).isEmpty else { return snippet }
+        return text.hasSuffix("\n") ? text + snippet : text + "\n" + snippet
     }
 
     /// Safe Paste's own ceiling (10,000 lines, 5 MB): the lines ride its
@@ -244,9 +321,10 @@ nonisolated enum BroadcastPlan {
         lines.count <= SafePastePlan.maxLines && lines.reduce(0) { $0 + $1.utf8.count + 1 } <= SafePastePlan.maxBytes
     }
 
-    /// The ticked AND eligible tabs, in tab order.
-    static func targets(_ ticked: Set<UUID>, among tabs: [Candidate]) -> [UUID] {
-        eligible(tabs).map(\.id).filter(ticked.contains)
+    /// The ticked AND eligible tabs, in tab order, without the `busy` ones
+    /// (still taking an earlier run's lines).
+    static func targets(_ ticked: Set<UUID>, among tabs: [Candidate], busy: Set<UUID> = []) -> [UUID] {
+        eligible(tabs).map(\.id).filter { ticked.contains($0) && !busy.contains($0) }
     }
 }
 

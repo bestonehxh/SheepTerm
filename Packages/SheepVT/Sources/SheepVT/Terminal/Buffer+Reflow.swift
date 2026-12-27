@@ -98,6 +98,21 @@ extension Buffer {
         return (endsInNull && followingStartsWide) ? cols - 1 : cols
     }
 
+    /// One row's part of a logical line: whole and untrimmed while the next row
+    /// continues it, less the gap a wide character left when it wrapped.
+    func joinText(at index: Int, last: Bool) -> String {
+        guard let row = lines.allocatedRow(at: index) else { return "" }
+        guard !last else { return row.string(trimRight: true) }
+        return partText(row, next: lines.allocatedRow(at: index + 1))
+    }
+
+    /// `row` untrimmed, as its part of a line that `next` may continue: the
+    /// gap before a wide character that wrapped is not a space.
+    public func partText(_ row: Row, next: Row?) -> String {
+        guard let next, next.wrapped else { return row.string(trimRight: false) }
+        return row.string(trimRight: false, upTo: wrappedTrimmedLength(row, next: next, cols: cols))
+    }
+
     func wrappedTrimmedLength(_ rows: [Row], _ index: Int, _ cols: Int) -> Int {
         wrappedTrimmedLength(rows[index],
                              next: index == rows.count - 1 ? nil : rows[index + 1],

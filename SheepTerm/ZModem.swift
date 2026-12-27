@@ -180,6 +180,46 @@ public nonisolated enum ZModem {
         return out
     }
 
+    /// The far end gave up (5 CANs in a row, then its backspaces) in what came
+    /// from the offer on; nil when it did not.
+    /// `shown` = the text among it, the terminal's: `sz` says why between its
+    /// offer and its cancel (`cannot open x: No such file`), and cancels twice.
+    /// `rest` = what followed the last cancel.
+    public static func afterCancel(_ bytes: [UInt8]) -> (shown: [UInt8], rest: [UInt8])? {
+        var shown: [UInt8] = [], from: Int?
+        var i = 0
+        while i < bytes.count {
+            if bytes[i...].starts(with: [0x18, 0x18, 0x18, 0x18, 0x18]) {
+                while i < bytes.count, bytes[i] == 0x18 || bytes[i] == 0x08 { i += 1 }
+                from = shown.count
+            } else if bytes[i...].starts(with: [ZPAD, ZPAD, ZDLE, 0x42]) {
+                // An offer, repeated or not: 14 hex digits, CR LF, XON.
+                i = min(i + 18, bytes.count)
+                for end in [[0x0D, 0x8D], [0x0A, 0x8A], [XON]] as [[UInt8]] where i < bytes.count && end.contains(bytes[i]) { i += 1 }
+            } else {
+                shown.append(bytes[i])
+                i += 1
+            }
+        }
+        return from.map { (shown, Array(shown[$0...])) }
+    }
+
+    /// The rest of a cancel that arrived in pieces (a 9600 baud console): the
+    /// CANs and backspaces still to come, dropped until something else does.
+    public struct CancelTail: Sendable {
+        public private(set) var isOpen = false
+        public init() {}
+        /// After `afterCancel`: open while nothing followed the cancel yet.
+        public mutating func began(rest: [UInt8]) { isOpen = rest.isEmpty }
+        public mutating func close() { isOpen = false }
+        public mutating func strip(_ bytes: [UInt8]) -> [UInt8] {
+            guard isOpen else { return bytes }
+            let rest = Array(bytes.drop { $0 == 0x18 || $0 == 0x08 })
+            isOpen = rest.isEmpty
+            return rest
+        }
+    }
+
     /// The abort both ends understand: CANs (five end a session), then
     /// backspaces that rub them out of a shell's command line.
     public static let cancelSequence: [UInt8] = [UInt8](repeating: 0x18, count: 8) + [UInt8](repeating: 0x08, count: 10)

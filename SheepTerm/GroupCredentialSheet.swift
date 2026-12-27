@@ -39,7 +39,7 @@ struct GroupCredentialSheet: View {
                 }
                 Text("None (ask when connecting)").tag(HostStore.GroupCredentialChoice.none)
                 ForEach(credentialStore.credentials) { credential in
-                    Text("\(credential.name) (\(credential.username))")
+                    Text(credential.menuLabel)
                         .tag(HostStore.GroupCredentialChoice.credential(credential.id))
                 }
             }

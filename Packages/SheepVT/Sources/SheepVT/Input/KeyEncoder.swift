@@ -405,6 +405,8 @@ extension KeyEncoder {
             // iTerm2/kitty do — otherwise ⌃C cannot interrupt a pager.
             let mapped = Self.legacyControlMapping(for: effective)
                 ?? event.baseLayoutKey.flatMap(Unicode.Scalar.init).flatMap(Self.legacyControlMapping(for:))
+                // With Shift the key itself is its US identity: ⌃⇧6 stops an IOS ping on every layout.
+                ?? (modifiers.contains(.shift) ? Self.shiftedControls[scalar] : nil)
             if let mapped {
                 // Ctrl-Shift-letter is a UI shortcut everywhere; leave it alone.
                 if modifiers.contains(.shift), Self.isLetter(effective) { return nil }
@@ -443,6 +445,9 @@ extension KeyEncoder {
         }
         return mapping[scalar]
     }
+
+    /// ⌃@ ⌃^ ⌃_ ⌃? by the US key that carries them.
+    private static let shiftedControls: [Unicode.Scalar: UInt8] = ["2": 0, "6": 30, "-": 31, "/": 127]
 
     private static let controlMapping: [Unicode.Scalar: UInt8] = [
             " ": 0,

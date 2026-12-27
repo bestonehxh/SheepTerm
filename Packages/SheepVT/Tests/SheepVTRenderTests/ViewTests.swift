@@ -182,6 +182,20 @@ private func privateBoard(_ name: String) -> NSPasteboard {
         #expect(KeyEncoder().encode(key) == [0x01])
     }
 
+    /// ⌃⇧6 stops a ping on IOS. On Thai Kedmanee the key types `ู`, on a German layout `&`.
+    @Test func shiftedControlKeysWorkOnEveryLayout() {
+        func bytes(_ code: UInt16, _ shifted: String) -> [UInt8]? {
+            KeyEncoder().encode(KeyMapping.keyEvent(from: makeEvent(code, characters: "", ignoring: shifted, flags: [.control, .shift])))
+        }
+        for shifted in ["^", "\u{0E39}", "&", ":"] { #expect(bytes(22, shifted) == [0x1E]) }
+        #expect(bytes(19, "\u{0E51}") == [0x00])
+        #expect(bytes(27, "\u{0E58}") == [0x1F])
+        #expect(bytes(44, "\u{0E26}") == [0x7F])
+        // Letters with ⌃⇧ stay the app's, on Thai as on US.
+        #expect(bytes(8, "\u{0E09}") == nil)
+        #expect(bytes(8, "C") == nil)
+    }
+
     @Test func shiftKeepsBothTheBaseAndTheShiftedKey() {
         // ⇧2 on a US layout: charactersIgnoringModifiers is already "@".
         let event = makeEvent(19, characters: "@", ignoring: "@", flags: [.shift])

@@ -34,6 +34,7 @@ struct SidebarView: View {
     /// Workspaces off (6.2 (11)): one list, no picker, no Move to Workspace.
     @AppStorage(OptimizationPlan.Feature.workspaces.key) private var workspacesOn = OptimizationPlan.Feature.workspaces.defaultOn
     @State private var workspacePrompt: WorkspacePrompt?
+    @State private var workspaceHovering = false
     @AppStorage("showRecents") private var showRecents = true
     @AppStorage("recentsShown") private var recentsShown = 5
 
@@ -41,7 +42,7 @@ struct SidebarView: View {
     enum WorkspacePrompt: Identifiable {
         /// A new workspace; the top-level group (id) it was asked from moves there.
         case new(groupID: UUID?)
-        /// Manage Workspaces…: every workspace's name and abbreviation, New, Delete.
+        /// Manage Workspaces…: every workspace's name, New, Delete.
         case manage
         var id: String {
             switch self {
@@ -317,20 +318,13 @@ struct SidebarView: View {
             // field keeps the same small top gap everywhere.
             VStack(spacing: 4) {
                 Color.clear.frame(height: topGap)
-                // The workspace lives IN the search field, as its scope
-                // (6.1 (24), design B — the owner's pick after a title in the
-                // traffic lights' row read badly in full screen), with a
-                // small caption over it saying what it is. Always there,
-                // General alone included (6.1 (57), the owner: "ให้ขึ้นไว้เลย"
-                // — was: only once there was more than General), so the
-                // first workspace can be made from its Manage Workspaces….
-                Text("Workspace")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, SidebarMetrics.boxInset + 4)
-                    .padding(.bottom, -1)
-                    .accessibilityHidden(true)
+                // The small word "Workspace" with the workspace's own NAME
+                // beside it, over the search field: click it for the list,
+                // with the hosts' hover box around it (6.2 (15), the owner —
+                // was the word alone there and a short chip inside the field).
+                // Workspaces off: no row at all. Always there when on,
+                // General alone included (6.1 (57)).
+                if workspacesOn { workspacePicker }
                 searchField
             }
             .padding(.bottom, 4)
@@ -457,24 +451,16 @@ struct SidebarView: View {
         return image
     }()
 
-    /// The workspace picker above the search field (6.1 (16)): the chosen
-    /// one's name; the menu switches, makes, renames and deletes. Deleting
-    /// puts its groups back in General — no host or group is touched.
-    /// The workspace as a chip at the head of the search field: its name
-    /// and a small arrow on a lighter pill (6.1 (24), design B). The list has
-    /// every workspace, All, then Manage Workspaces… (`WorkspacesSheet`). The chip shows the SHORT form (`WorkspacePlan.label`:
-    /// the user's own abbreviation, else one made from the name; at most 4 letters) at one fixed width, so the field's typing room
-    /// never changes with the name (6.1 (25), the owner); the full name is
-    /// the tooltip and what the list shows.
-    /// Four wide capitals, the arrow and the chip's own padding.
-    static let workspaceChipWidth: CGFloat = 58
-
+    /// The workspace picker above the search field: the word "Workspace", the
+    /// chosen one's full name beside it and a small arrow, a row as wide as the hosts' boxes with the same
+    /// hover box (6.2 (15)). The list has every workspace, All, then Manage
+    /// Workspaces… (`WorkspacesSheet`). Deleting one puts its groups back in
+    /// General — no host or group is touched.
     private var workspacePicker: some View {
         let plan = workspacePlan
         let selection = workspaceSelection
         let current = selection.flatMap { id in plan.workspaces.first { $0.id == id } }
         let title = current?.name ?? String(localized: "All Workspaces")
-        let chipLabel = current.map(WorkspacePlan.label) ?? WorkspacePlan.short(String(localized: "All"))
         return Menu {
             ForEach(plan.workspaces) { workspace in
                 Toggle(workspace.name, isOn: Binding(get: { selection == workspace.id },
@@ -487,17 +473,24 @@ struct SidebarView: View {
             // window (6.1 (27), the owner), not three lines here.
             Button("Manage Workspaces…") { workspacePrompt = .manage }
         } label: {
-            HStack(spacing: 3) {
-                Text(chipLabel)
-                    .font(.system(size: 11, weight: .semibold)).lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text("Workspace")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                    .padding(.trailing, 2)
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1).truncationMode(.tail)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 7.5, weight: .bold))
                     .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 6)
-            .frame(width: Self.workspaceChipWidth, height: 20)
-            .background(RoundedRectangle(cornerRadius: 5).fill(Theme.ink.opacity(0.10)))
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: 24, maxHeight: 24)
+            // The host rows' own box: same inset, corner and hover colour (`SidebarRowView.fillBox`).
+            .background(RoundedRectangle(cornerRadius: 6).fill(workspaceHovering ? Theme.ink.opacity(0.06) : .clear))
             .contentShape(Rectangle())
         }
         // A plain button, not `.borderlessButton`: that style lays the label
@@ -505,9 +498,11 @@ struct SidebarView: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .fixedSize()
+        .onHover { workspaceHovering = $0 }
+        .padding(.horizontal, SidebarMetrics.boxInset)
         .help(title)
         .accessibilityLabel("Workspace")
+        .accessibilityValue(title)
     }
 
     private var visibleRoots: Set<UUID>? { workspacePlan.visibleRoots(workspaceSelection, groups: store.groups) }
@@ -554,7 +549,6 @@ struct SidebarView: View {
 
     private var searchField: some View {
         HStack(spacing: 6) {
-            if workspacesOn { workspacePicker }
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
@@ -596,10 +590,8 @@ struct SidebarView: View {
                 .accessibilityLabel("Clear Search")
             }
         }
-        // The field is 3 pt from the chip on three sides.
-        .padding(.leading, 3)
-        .padding(.trailing, 8)
-        .padding(.vertical, 3)
+        .padding(.horizontal, 8)
+        .frame(height: 26)      // as tall as it was with the chip in it
         .background { ControlFill(zone: .sidebar) }
         .padding(.horizontal, 10)
     }

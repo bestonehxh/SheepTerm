@@ -43,6 +43,7 @@ struct AIPanelColumn: View {
                 AIPanelResizeHandle()
                 AIPanelView()
                     .frame(width: ai.width)
+                    .background(KeepsSelection().accessibilityHidden(true))
             }
             // In and out from the right edge, as the sidebar does from the left.
             .transition(.move(edge: .trailing))

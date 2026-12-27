@@ -89,9 +89,7 @@ final class PingTabController: ObservableObject {
         onTitleChange?(Self.title(count: 0))
         // Mouse-down anywhere in this pane → onFocus (as the Files tab does).
         clickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
-            guard let self, let window = self.hosting.window, event.window === window else { return event }
-            let point = self.hosting.convert(event.locationInWindow, from: nil)
-            if self.hosting.bounds.contains(point) { self.onFocus?() }
+            if let self, self.hosting.isPressed(by: event) { self.onFocus?() }
             return event
         }
     }

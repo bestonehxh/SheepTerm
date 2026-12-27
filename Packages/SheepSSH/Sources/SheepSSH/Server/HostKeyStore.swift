@@ -113,6 +113,11 @@ public enum HostKeyStore {
         return key
     }
 
+    /// An Ed25519 key from its 32 secret bytes, for a caller that stores those itself.
+    public static func ed25519(seed: [UInt8]) -> SSHPrivateKey? {
+        seed.count == 32 ? SSHPrivateKey(kind: .ed25519(seed: seed), comment: comment) : nil
+    }
+
     /// Loads or generates an RSA host key (`rsaBits`), stored as PKCS#1 PEM.
     public static func ensureRSA(path: String) throws -> SSHPrivateKey {
         if let key = load(path: path), case .rsa = key.kind, key.publicKey.bits >= 2048 {

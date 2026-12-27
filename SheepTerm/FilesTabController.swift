@@ -74,8 +74,7 @@ final class FilesTabController: ObservableObject {
     private(set) lazy var card: ConnectionCardView = {
         let label = FilesPlan.protocolLabel(endpoint.proto, canBrowse: true)
         let address = "\(endpoint.host):\(endpoint.port)"
-        let card = ConnectionCardView(header: ConnectionCardHeader(title: title, subtitle: "\(label) \(address)",
-                                                                   windowTitle: "\(title) — \(address)"))
+        let card = ConnectionCardView(header: ConnectionCardHeader(title: title, subtitle: "\(label) \(address)"))
         card.model.filesTrack = FilesPlan.cardNodes(endpoint.proto)
         card.onFocus = { [weak self] in self?.onFocus?() }
         return card
@@ -110,9 +109,7 @@ final class FilesTabController: ObservableObject {
         // Mouse-down anywhere in this pane → onFocus (SwiftUI's Table eats a
         // tap gesture, so it is watched at the event level, this window only).
         clickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
-            guard let self, let window = self.hosting.window, event.window === window else { return event }
-            let point = self.hosting.convert(event.locationInWindow, from: nil)
-            if self.hosting.bounds.contains(point) { self.onFocus?() }
+            if let self, self.hosting.isPressed(by: event) { self.onFocus?() }
             return event
         }
     }
@@ -148,6 +145,7 @@ final class FilesTabController: ObservableObject {
                 self.client = client
                 canBrowse = client.canBrowse
                 ridesTerminal = riding
+                typedUser = false
                 phase = .connected
                 var status = "\(protocolLabel) · \(endpoint.username.isEmpty ? "" : endpoint.username + "@")\(endpoint.host)"
                 if riding { status += String(localized: " · via SSH tab") }
@@ -177,7 +175,12 @@ final class FilesTabController: ObservableObject {
         case .passwordRequired:
             phase = .login(failed: false)
         case .authenticationFailed:
-            phase = .login(failed: endpoint.password != nil)
+            // Never sent a second time by itself (Try Again): devices lock an account after a few.
+            // FTP without a name went as "anonymous", without it.
+            let tried = endpoint.password != nil && !(endpoint.proto == .ftp && endpoint.username.isEmpty)
+            if tried, let password = endpoint.password { onRefused?(endpoint.username, password) }
+            endpoint.password = nil
+            phase = .login(failed: tried)
         default:
             phase = .failed(error.description)
         }
@@ -193,8 +196,20 @@ final class FilesTabController: ObservableObject {
     }
 
     func submitLogin(username: String, password: String) {
-        if !username.isEmpty { endpoint.username = username }
+        if !username.isEmpty { typedUser = typedUser || endpoint.username.isEmpty; endpoint.username = username }
         endpoint.password = password
+        connect()
+    }
+
+    /// The user name came from the card and has not logged in yet: it may be a slip.
+    private var typedUser = false
+    var onRefused: ((_ user: String, _ password: String) -> Void)?
+
+    /// Try Again, Reconnect: such a name is asked for again. The password was typed for that name and goes with it: FTP logs in
+    /// as "anonymous" without a name, and would hand it to that account.
+    func connectAgain() {
+        pendingUser = ""
+        if typedUser { typedUser = false; endpoint.username = ""; endpoint.password = nil }
         connect()
     }
 
@@ -240,11 +255,12 @@ final class FilesTabController: ObservableObject {
                 }
             }
         case .failed(let why):
-            if FilesPlan.isDown(phase) { onStatus?(String(localized: "disconnected")) }
+            // In English: the tab's colours look for it (`StatusInfoDisplay` translates it).
+            if FilesPlan.isDown(phase) { onStatus?("disconnected") }
             let plan = ConnectionCardPlan.failure(at: card.stage, offersKnownHosts: false, offersTryAgain: true)
             card.show(stage: plan.stage, page: .failure(title: String(localized: "Connection failed"), message: why,
                                                         hostKeyProblem: false, plan: plan)) { [weak self] action in
-                if case .tryAgain = action { self?.connect() } else { self?.onCloseTab?() }
+                if case .tryAgain = action { self?.connectAgain() } else { self?.onCloseTab?() }
             }
         }
     }

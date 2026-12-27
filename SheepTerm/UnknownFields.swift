@@ -70,11 +70,11 @@ nonisolated enum UnknownFields {
     // MARK: Flat lists (credentials.json, snippets.json)
 
     /// The unknown keys of each entry of a JSON list, by its `id`.
-    static func captureList(_ data: Data, known: Set<String>) -> [String: Data] {
+    static func captureList(_ data: Data, known: Set<String>, isSecret: (String) -> Bool = looksSecret) -> [String: Data] {
         guard let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return [:] }
         var kept: [String: Data] = [:]
         for entry in list {
-            guard let id = entry["id"] as? String, let bytes = unknown(in: entry, known: known) else { continue }
+            guard let id = entry["id"] as? String, let bytes = unknown(in: entry, known: known, isSecret: isSecret) else { continue }
             kept[id] = bytes
         }
         return kept
@@ -97,11 +97,11 @@ nonisolated enum UnknownFields {
     static var credentialKeys: Set<String> { Set(Credential.CodingKeys.allCases.map(\.stringValue)) }
     static var snippetKeys: Set<String> { Set(Snippet.CodingKeys.allCases.map(\.stringValue)) }
 
-    private static func unknown(in record: [String: Any], known: Set<String>) -> Data? {
+    private static func unknown(in record: [String: Any], known: Set<String>, isSecret: (String) -> Bool = looksSecret) -> Data? {
         // Never a key that reads like a secret: hosts.json is synced and in
         // backups, and before this file a hand-made "password" field was
         // dropped by the decode — it must not be carried now.
-        let extra = record.filter { !known.contains($0.key) && !looksSecret($0.key) }
+        let extra = record.filter { !known.contains($0.key) && !isSecret($0.key) && !CredentialFileKeys.holdsSecret($0.value, isSecret) }
         guard !extra.isEmpty else { return nil }
         return try? JSONSerialization.data(withJSONObject: extra, options: [.sortedKeys])
     }

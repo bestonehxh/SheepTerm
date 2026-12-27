@@ -29,12 +29,14 @@ final class CredentialStore: ObservableObject {
     /// original is preserved, writes stop until the user acts, and every
     /// write leaves a .bak behind.
     private var suppressWritesAfterCorruptLoad = false
-    // credentials.json carries NO unknown key (6.1 (30)): `BackupManager
-    // .checkCredentialsCarryNoSecrets` refuses a file with one — the rule
-    // that keeps a secret out of it — so keeping a newer build's field here
-    // (as hosts.json / snippets.json do, `UnknownFields`) made this build's
-    // own file fail its own Sync and restore check. A newer field is
-    // dropped on this build's next save, as before 6.1 (14).
+    /// Fields a newer build wrote that this one does not know, by credential
+    /// id, put back on every save as `SnippetStore` does (6.2 (15)). Never one
+    /// that reads like a secret: `UnknownFields` drops it, and `BackupManager
+    /// .checkCredentialsCarryNoSecrets` refuses a file that has one.
+    private var unknownFields: [String: Data] = [:]
+    private func captureUnknownFields() {
+        unknownFields = (try? Data(contentsOf: Self.fileURL)).map { UnknownFields.captureList($0, known: UnknownFields.credentialKeys, isSecret: CredentialFileKeys.looksSecret) } ?? [:]
+    }
 
     /// False while the list is what a failed load left (empty, writes held):
     /// then it says nothing about which credentials exist, and Sync must not
@@ -49,6 +51,7 @@ final class CredentialStore: ObservableObject {
     init() {
         let (loaded, warning) = Self.load()
         credentials = loaded
+        captureUnknownFields()
         suppressWritesAfterCorruptLoad = warning != nil
         quarantinedSinceLoad = warning != nil
         // Deferred: this runs from `AppModel.init`, i.e. while the SwiftUI
@@ -68,6 +71,7 @@ final class CredentialStore: ObservableObject {
     func reloadFromDisk() {
         let (loaded, warning) = Self.load()
         credentials = loaded
+        captureUnknownFields()
         suppressWritesAfterCorruptLoad = warning != nil
         quarantinedSinceLoad = warning != nil
         if let warning { DispatchQueue.main.async { Self.reportCorruptLoad(warning) } }
@@ -136,7 +140,7 @@ final class CredentialStore: ObservableObject {
         // the person editing, the same way a Keychain write failure does
         // below, or they lose data with no clue why.
         do {
-            let data = try encoder.encode(credentials)
+            let data = UnknownFields.restoreList(into: try encoder.encode(credentials), unknownFields)
             if FileManager.default.fileExists(atPath: Self.fileURL.path) {
                 // Staged and swapped, as `HostStore.write` does: remove-then-
                 // copy left NO backup when the copy failed, which is the one
@@ -236,7 +240,7 @@ final class CredentialStore: ObservableObject {
         return true
     }
 
-    private static func reportKeychainFailure(for credential: Credential) {
+    static func reportKeychainFailure(for credential: Credential) {
         let alert = SheepAlert()
         alert.alertStyle = .warning
         alert.messageText = String(localized: "Password not saved to the Keychain")

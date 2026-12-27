@@ -147,11 +147,37 @@ enum AuthPrompt {
         return box.trusted ? .trust : .cancel
     }
 
+    /// The input source is the whole Mac's, not this app's: with another app in front it is that app's typing which would
+    /// change language (a login card coming up in the background). `englishKeyboard(while:)` makes up for it on the return.
     @MainActor
     static func forceASCIIKeyboard() {
+        guard NSApp.isActive else { return }
         if let source = TISCopyCurrentASCIICapableKeyboardInputSource()?.takeRetainedValue() {
             TISSelectInputSource(source)
         }
+    }
+
+    /// What a key press types, by the current layout: for keys taken before a field has the caret, which no input system sees.
+    /// `dead` is the accent waiting for its letter (0: none). `nil`: the layout cannot be read.
+    @MainActor
+    static func typed(keyCode: UInt16, _ flags: NSEvent.ModifierFlags, dead: inout UInt32) -> String? {
+        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        let data = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue()
+        guard let bytes = CFDataGetBytePtr(data) else { return nil }
+        let held = (flags.contains(.shift) ? shiftKey : 0) | (flags.contains(.option) ? optionKey : 0) | (flags.contains(.capsLock) ? alphaLock : 0)
+        func press(_ key: UInt16, _ modifiers: Int, _ state: inout UInt32) -> String? {
+            var out = [UniChar](repeating: 0, count: 8), n = 0
+            let status = bytes.withMemoryRebound(to: UCKeyboardLayout.self, capacity: 1) {
+                UCKeyTranslate($0, key, UInt16(kUCKeyActionDown), UInt32(modifiers >> 8) & 0xFF, UInt32(LMGetKbdType()), 0, &state, out.count, &n, &out)
+            }
+            return status == noErr ? String(utf16CodeUnits: out, count: n) : nil
+        }
+        let s = press(keyCode, held, &dead)
+        // The state is not 0 after a letter that took its accent either. An accent still waits when a space would type it.
+        var after = dead
+        if dead != 0, [nil, "", " "].contains(press(49, 0, &after)) { dead = 0 }
+        return s
     }
 
     /// Posted (distributed) whenever the user switches keyboard — ⌃Space,
@@ -162,10 +188,42 @@ enum AuthPrompt {
     /// Japanese…). For a field that must stay English while it has focus.
     @MainActor
     static func keepASCIIKeyboard() {
-        guard let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+        guard NSApp.isActive, let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
               let raw = TISGetInputSourceProperty(current, kTISPropertyInputSourceIsASCIICapable) else { return }
         let capable = Unmanaged<CFBoolean>.fromOpaque(raw).takeUnretainedValue()
         if !CFBooleanGetValue(capable) { forceASCIIKeyboard() }
+    }
+}
+
+extension View {
+    /// A login field: English while `focused` in the window that has the keyboard, also when the app or the window comes to
+    /// the front with the caret already here.
+    func englishKeyboard(while focused: Bool) -> some View { modifier(EnglishKeyboard(focused: focused)) }
+}
+
+private struct EnglishKeyboard: ViewModifier {
+    let focused: Bool
+    @State private var place = Place()
+
+    final class Place { weak var view: NSView? }
+    struct Probe: NSViewRepresentable {
+        let place: Place
+        func makeNSView(context: Context) -> NSView { let v = NSView(); place.view = v; return v }
+        func updateNSView(_ view: NSView, context: Context) { place.view = view }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .background(Probe(place: place).accessibilityHidden(true))
+            .onChange(of: focused) { go() }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in go() }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+                if (note.object as? NSWindow) === place.view?.window { go() }
+            }
+    }
+
+    private func go() {
+        if focused, place.view?.window?.isKeyWindow == true { AuthPrompt.forceASCIIKeyboard() }
     }
 }
 
@@ -180,9 +238,10 @@ struct AuthPromptView: View {
     /// What the prompt answers with. A USERNAME is trimmed for the same
     /// reason the sheets trim theirs — " admin" pasted out of a runbook
     /// fails authentication and looks identical to a good one. A PASSWORD is
-    /// never touched: a leading or trailing space can be part of it.
+    /// not touched: a leading or trailing space can be part of it. Only a
+    /// line end, which comes with a copied line, is not.
     private var answer: String {
-        secure ? text : text.trimmingCharacters(in: .whitespacesAndNewlines)
+        text.trimmingCharacters(in: secure ? .newlines : .whitespacesAndNewlines)
     }
 
     // NOT gated on an empty answer. It is tempting to disable "Continue" for
@@ -270,10 +329,14 @@ struct PopupTextEntry: View {
     /// that had the keyboard — `focusTrigger` cannot say it: the new view is
     /// born with the current value, so it never sees a change).
     var focusOnAppear = false
+    /// Asked when the caret is about to move here: SwiftUI takes a moment, and the keyboard may have gone elsewhere in it.
+    var mayFocus: () -> Bool = { true }
     /// A short red line in the reserved status line ("Wrong password" when
     /// the server refused the last answer). The non-ASCII warning wins
     /// while it applies — it is about what is in the field now.
     var error: String? = nil
+    /// Remote Desktop's password: a Save box at the start of the status line (6.2 (23)).
+    var saves: Binding<Bool>? = nil
     let onSubmit: () -> Void
     var onFocusChange: ((Bool) -> Void)? = nil
 
@@ -368,32 +431,39 @@ struct PopupTextEntry: View {
             // once and a wrapped warning gets clipped. The line is ALWAYS
             // laid out (invisible when there is nothing to say) so the field
             // never jumps up when the warning appears (the user, 2026-10-09).
-            Group {
-                if let error, !hasNonASCII {
-                    Text(error)
-                        .foregroundStyle(Theme.destructive)
-                } else {
-                    Text("Contains non-ASCII characters — sent exactly as typed")
-                        .foregroundStyle(Color(nsColor: SheepAlert.cautionYellow))
-                        .opacity(hasNonASCII ? 1 : 0)
-                        .accessibilityHidden(!hasNonASCII)
+            HStack(spacing: 8) {
+                if let saves { SaveLoginBox(isOn: saves); Spacer(minLength: 0) }
+                Group {
+                    if let error, !hasNonASCII {
+                        Text(error)
+                            .lineLimit(1).truncationMode(.tail).help(error)
+                            .foregroundStyle(Theme.destructive)
+                    } else {
+                        Text("Contains non-ASCII characters — sent exactly as typed")
+                            .foregroundStyle(Color(nsColor: SheepAlert.cautionYellow))
+                            .opacity(hasNonASCII ? 1 : 0)
+                            .accessibilityHidden(!hasNonASCII)
+                    }
                 }
             }
             .font(.system(size: 10))
         }
         .onChange(of: focusTrigger) {
             let target = activeField
-            DispatchQueue.main.async { focusedField = target }
+            DispatchQueue.main.async {
+                guard mayFocus() else { return }
+                focusedField = target
+                // A field that gets the caret has all of it selected: the next key would replace what was half typed.
+                if !text.isEmpty { moveCaretToEndOfFocusedField() }
+            }
         }
         .onAppear {
             guard focusOnAppear else { return }
             let target = activeField
-            DispatchQueue.main.async { focusedField = target }
+            DispatchQueue.main.async { if mayFocus() { focusedField = target; if !text.isEmpty { moveCaretToEndOfFocusedField() } } }
         }
-        .onChange(of: focused) {
-            if focused { AuthPrompt.forceASCIIKeyboard() }
-            onFocusChange?(focused)
-        }
+        .englishKeyboard(while: focused)
+        .onChange(of: focused) { onFocusChange?(focused) }
     }
 }
 
@@ -410,5 +480,25 @@ func moveCaretToEndOfFocusedField() {
     DispatchQueue.main.async {
         guard let editor = NSApp?.keyWindow?.firstResponder as? NSTextView else { return }
         editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+    }
+}
+
+/// "Save" beside a password being typed: kept as a credential once the far end has accepted it. As tall as the status
+/// line it sits on, so the card's band is the same with and without it.
+private struct SaveLoginBox: View {
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Button { isOn.toggle() } label: {
+            HStack(spacing: 4) {
+                Image(systemName: isOn ? "checkmark.square.fill" : "square").foregroundStyle(isOn ? Theme.accent : Color.secondary)
+                Text("Save").foregroundStyle(.secondary)
+            }
+            .lineLimit(1).fixedSize()
+            .padding(6).contentShape(Rectangle()).padding(-6)
+        }
+        .buttonStyle(.plain).focusable(false)
+        .help(String(localized: "Save this login in the Keychain once it is accepted"))
+        .accessibilityRepresentation { Toggle("Save", isOn: $isOn) }
     }
 }

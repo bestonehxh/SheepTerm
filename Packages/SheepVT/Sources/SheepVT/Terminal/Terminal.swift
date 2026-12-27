@@ -515,7 +515,7 @@ public final class Terminal: VTActor {
             while start > 0, b.lines.allocatedRow(at: start)?.wrapped == true { start -= 1 }
             var line = ""
             for i in start...end {
-                line += b.lines.allocatedRow(at: i)?.string(trimRight: i == end) ?? ""
+                line += b.joinText(at: i, last: i == end)
             }
             end = start - 1
             if trailing, line.allSatisfy({ $0 == " " }) { continue }
@@ -555,7 +555,7 @@ public final class Terminal: VTActor {
             while start > 0, b.lines.allocatedRow(at: start)?.wrapped == true { start -= 1 }
             var line = ""
             for i in start...end {
-                line += b.lines.allocatedRow(at: i)?.string(trimRight: i == end) ?? ""
+                line += b.joinText(at: i, last: i == end)
             }
             let number = b.lineNumber(atIndex: start)
             end = start - 1

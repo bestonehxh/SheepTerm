@@ -611,6 +611,11 @@ final class GlyphCache: GlyphSource {
     private let gray: GlyphAtlas
     private let color: GlyphAtlas
     private var cache: [Key: Entry] = [:]
+    /// Entries with nothing to draw (`lookup` bounds them).
+    private var inkless = 0
+    static let maxInkless = 4096
+    /// For the tests.
+    var entryCount: Int { cache.count }
     /// Total glyphs rasterised since creation (the renderer reports deltas).
     private(set) var rasterised = 0
     /// Fonts with at least one glyph in the atlases since the last reset —
@@ -635,6 +640,7 @@ final class GlyphCache: GlyphSource {
 
     func reset() {
         cache.removeAll(keepingCapacity: true)
+        inkless = 0
         fontsWithGlyphs.removeAll()
     }
 
@@ -655,6 +661,15 @@ final class GlyphCache: GlyphSource {
         // nil = the atlas had no room right now (frozen rebuild pass): not
         // cached, so the glyph is retried next frame instead of vanishing.
         guard let made = rasterise(key: key, scalar: scalar) else { return nil }
+        // A glyph with no ink takes no atlas room, so no rebuild ever clears
+        // it: the device decides how many there are, and this bounds them.
+        if made.placement == nil {
+            if inkless >= Self.maxInkless {
+                cache = cache.filter { $0.value.placement != nil }
+                inkless = 0
+            }
+            inkless += 1
+        }
         cache[key] = made
         return made.placement
     }

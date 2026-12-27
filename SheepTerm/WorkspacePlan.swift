@@ -18,9 +18,11 @@ import Foundation
 nonisolated struct HostWorkspace: Codable, Equatable, Identifiable, Sendable {
     var id: UUID
     var name: String
-    /// The abbreviation the user typed for the search field's chip (6.1 (26),
-    /// the owner: "ตัวย่อเดี๋ยวลูกค้าใส่เอง"), at most `WorkspacePlan.shortLength`
-    /// characters; nil = made from the name (`WorkspacePlan.short`).
+    /// The abbreviation typed in 6.1 (26) – 6.2 (15), at most
+    /// `WorkspacePlan.shortLength` characters; nil = made from the name
+    /// (`WorkspacePlan.short`). Nothing here shows or asks for one now, but
+    /// older Macs and the other platforms still show it: it is kept until the
+    /// workspace gets another name (`WorkspacePlan.applying`).
     var code: String?
     /// Keys a NEWER build wrote on this workspace that this one does not
     /// know, as JSON object bytes: put back by `WorkspacePlan.save`, so an
@@ -62,8 +64,8 @@ nonisolated struct WorkspacePlan: Codable, Equatable, Sendable {
         self.rootMembership = rootMembership
     }
 
-    /// The short form the sidebar shows in the search field (6.1 (25), the
-    /// owner: at most 4 letters, one fixed width, the full name on hover):
+    /// A name in at most 4 letters (6.1 (25), for the chip the search field
+    /// had until 6.2 (15)):
     /// a name of up to 4 characters as it is; several words → their
     /// initials; one long word → its first 3 characters (the owner: "GEN
     /// พอมั้ง General น่ะ"). Upper case.
@@ -87,8 +89,8 @@ nonisolated struct WorkspacePlan: Codable, Equatable, Sendable {
         return text.isEmpty ? nil : String(text.prefix(shortLength))
     }
 
-    /// What the chip shows for a workspace: its own abbreviation, else one
-    /// made from its name.
+    /// A workspace in a few letters: its own abbreviation, else one made
+    /// from its name. (No view shows it since 6.2 (15).)
     static func label(_ workspace: HostWorkspace) -> String {
         cleanCode(workspace.code) ?? short(workspace.name)
     }
@@ -207,14 +209,27 @@ nonisolated struct WorkspacePlan: Codable, Equatable, Sendable {
     }
 
     /// One row of Manage Workspaces… (6.1 (27)): a workspace as the sheet
-    /// edits it — its name and the abbreviation, both the user's to type.
+    /// edits it — its name, and the abbreviation, which no field shows.
     struct Draft: Identifiable, Equatable {
         var id: UUID
         var name: String
         var code: String
+        /// The workspace as it was when the sheet opened; nil = a row added in it.
+        var was: HostWorkspace?
     }
 
-    var drafts: [Draft] { workspaces.map { Draft(id: $0.id, name: $0.name, code: $0.code ?? "") } }
+    var drafts: [Draft] { workspaces.map { Draft(id: $0.id, name: $0.name, code: $0.code ?? "", was: $0) } }
+
+    /// The abbreviation a saved row keeps. It was typed for the old name, and
+    /// with no field to change it here it would stay on every device that shows
+    /// one: another name drops it (it is made from the name again), unless a new
+    /// one came with the name. Letter case and spacing make no other name.
+    private static func code(of draft: Draft, name: String) -> String? {
+        func folded(_ name: String) -> String { name.components(separatedBy: .whitespacesAndNewlines).joined().lowercased() }
+        let code = cleanCode(draft.code)
+        guard let was = draft.was, folded(name) != folded(was.name), code == cleanCode(was.code) else { return code }
+        return nil
+    }
 
     /// `rows` with the row `id` put where `target` is (a drag in Manage
     /// Workspaces…): dragged down it lands after the target, dragged up
@@ -244,7 +259,7 @@ nonisolated struct WorkspacePlan: Codable, Equatable, Sendable {
         for draft in drafts {
             let name = HostStore.cleanGroupName(draft.name)
             guard !name.isEmpty, seen.insert(name.lowercased()).inserted else { return nil }
-            var workspace = HostWorkspace(id: draft.id, name: name, code: WorkspacePlan.cleanCode(draft.code))
+            var workspace = HostWorkspace(id: draft.id, name: name, code: Self.code(of: draft, name: name))
             // A newer build's keys on it stay with it (`HostWorkspace.unknown`).
             workspace.unknown = workspaces.first { $0.id == draft.id }?.unknown
             list.append(workspace)

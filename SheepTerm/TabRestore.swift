@@ -18,7 +18,7 @@ import Foundation
     /// What one pane was.
     enum Pane: Codable, Equatable {
         case local
-        /// SSH, Telnet, a console cable or a web page: the session's own host.
+        /// SSH, Telnet, a console cable, a web page or a desktop: the session's own host.
         case host(Host)
         /// A Ping tab's targets, in its order.
         case ping([String])
@@ -178,8 +178,12 @@ import Foundation
     /// A tab's panes as a saved split: local shells, and SSH / Telnet / web
     /// panes by their endpoint (`hostID` when `isSaved` knows the host). A
     /// console cable, a Ping pane (and whatever `node` already left out) is
-    /// not kept — a cable is whichever is plugged in that day. nil = fewer
-    /// than two panes are left: not a split.
+    /// not kept — a cable is whichever is plugged in that day. Nor is a
+    /// desktop yet: a saved split travels (Sync, Backup), and 6.2 (14) and
+    /// older open a pane kind they do not know as a local shell, without a
+    /// word. `node(_:saved:endpoint:)` reads "rdp" and "vnc"; they are written
+    /// here one release after that shipped. nil = fewer than two panes are
+    /// left: not a split.
     static func savedSplit(_ node: Node, isSaved: (UUID) -> Bool) -> SavedSplit? {
         func convert(_ node: Node) -> SavedSplit.Node? {
             switch node {
@@ -207,6 +211,9 @@ import Foundation
         return SavedSplit(root: root)
     }
 
+    /// Said after Save Split… when panes were left out: it names what `savedSplit` keeps.
+    static var leftOutNote: String { String(localized: "Only shells, SSH, Telnet and web panes are part of a saved split.") }
+
     /// A saved split as the panes to open: the saved host as it is NOW (its
     /// credential, its jump path) when it still exists, else the endpoint
     /// the split kept — a typed target, which asks for its login. Through
@@ -220,10 +227,10 @@ import Foundation
             case .split(let vertical, let children, let fractions):
                 return .split(vertical: vertical, children: children.map(convert), fractions: fractions)
             case .pane(let pane):
-                if let host = pane.hostID.flatMap(saved), host.kind == .ssh || host.kind == .telnet || host.kind == .web {
+                if let host = pane.hostID.flatMap(saved), host.kind == .ssh || host.kind == .telnet || host.kind == .web || host.kind.isRemoteDesktop {
                     return .pane(.host(host))
                 }
-                guard let kind = ConnectionKind(rawValue: pane.kind), kind == .ssh || kind == .telnet || kind == .web else { return .pane(.local) }
+                guard let kind = ConnectionKind(rawValue: pane.kind), kind == .ssh || kind == .telnet || kind == .web || kind.isRemoteDesktop else { return .pane(.local) }
                 // Its id is gone (deleted and put back from Recently Deleted
                 // = a new id): the saved host at the same endpoint is the
                 // one — a typed target would skip its group's Jump Server

@@ -687,6 +687,8 @@ nonisolated final class SFTPEngine: @unchecked Sendable {
         let auth = SSHUserAuth(transport: link.transport, username: username)
         link.parkMessages()
         var credentialInFlight = false
+        /// The server's answer to the password itself.
+        var passwordRefused = false, passwordAccepted = false
 
         func exchange(_ start: () throws -> Void) throws -> [SSHUserAuth.Event] {
             do {
@@ -714,10 +716,13 @@ nonisolated final class SFTPEngine: @unchecked Sendable {
                 } catch {
                     // A server that hangs up IN REPLY to a password refused it
                     // (sshd at MaxAuthTries, some gear on the first wrong one).
-                    if credentialInFlight, lastFailureWasHangUp { throw RemoteFileError.authenticationFailed }
+                    // After a no it hardly matters how the line ends.
+                    if case .connection? = error as? RemoteFileError, link != nil, !closing.load(ordering: .relaxed),
+                       passwordRefused || (credentialInFlight && !passwordAccepted && lastFailureWasHangUp) { throw RemoteFileError.authenticationFailed }
                     throw error
                 }
                 if quietSince.duration(to: .now) > Self.idleLimit {
+                    if passwordRefused { throw RemoteFileError.authenticationFailed }
                     throw RemoteFileError.connection("timed out waiting for the server")
                 }
             }
@@ -778,6 +783,8 @@ nonisolated final class SFTPEngine: @unchecked Sendable {
                 }
                 let outcome = note(result)
                 if outcome.success { return }
+                passwordAccepted = outcome.partial
+                passwordRefused = !outcome.partial
             }
             if offers("keyboard-interactive") {
                 if try keyboardInteractive(auth, password: password, exchange: exchange,
@@ -817,6 +824,9 @@ nonisolated final class SFTPEngine: @unchecked Sendable {
 
         if password.isEmpty, offers("password") || offers("keyboard-interactive") {
             throw RemoteFileError.passwordRequired
+        }
+        if passwordAccepted {
+            throw RemoteFileError.unsupported("The device accepted the password and wants a second login step — log in from a terminal tab first")
         }
         throw RemoteFileError.authenticationFailed
     }

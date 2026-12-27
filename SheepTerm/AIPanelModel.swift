@@ -78,6 +78,7 @@ final class AIPanelModel: ObservableObject {
 
     private var runs = AIRunBook<AIProcessRun>()
     private var deltas = AIDeltaBuffer()
+    private var moves = AISessionMoves()
     /// Providers whose login was confirmed this launch (checked once before
     /// the first send, so a signed-out CLI gets the actionable line).
     private var verified: Set<AIProvider> = []
@@ -89,8 +90,12 @@ final class AIPanelModel: ObservableObject {
     private init() {
         AppModel.shared.$tabs
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] tabs in
+            .sink { [weak self] _ in
                 guard let self else { return }
+                // The tabs as they are NOW, not the value sent: a reconnect
+                // publishes "none" and then the successor in one turn, and
+                // acting on the first closed the panel and dropped the chat.
+                let tabs = AppModel.shared.tabs
                 self.prune(keeping: Set(tabs.map(\.id)))
                 let chrome = AIPanelChrome.shared
                 if AIPanelAutoClose.shouldHide(tabsBefore: self.tabCount, tabsAfter: tabs.count, shown: chrome.shown) {
@@ -152,6 +157,17 @@ final class AIPanelModel: ObservableObject {
             deltas.drop(id)
             conversations.removeValue(forKey: id)
         }
+        moves.prune(keeping: live)
+    }
+
+    /// The tab reconnected (`AppModel.reconnect`): its chat, the chips and an
+    /// answer still streaming belong to the successor.
+    func carry(from old: UUID, to new: UUID) {
+        guard old != new, let c = conversations.removeValue(forKey: old) else { return }
+        conversations[new] = c.carriedOver()
+        runs.move(from: old, to: new)
+        deltas.move(from: old, to: new)
+        moves.move(from: old, to: new)
     }
 
     func setDraft(_ text: String, for session: UUID) {
@@ -278,6 +294,7 @@ final class AIPanelModel: ObservableObject {
             let attachment = AIAttachment.masked(raw, title: title, knownSecrets: known)
             await MainActor.run {
                 let model = AIPanelModel.shared
+                let session = model.moves.current(session)
                 guard AppModel.shared.tabs.contains(where: { $0.id == session }) else { return }
                 AIAttachBook.land(attachment, session: session, epoch: epoch, in: &model.conversations)
             }
@@ -322,6 +339,7 @@ final class AIPanelModel: ObservableObject {
         case .ssh(let c): host = c.host
         case .serial(let c): host = c.host
         case .web(let c): host = c.host
+        case .desktop(let c): host = c.host
         case .local, .files, .ping: host = nil
         }
         guard let id = host?.credentialID, let password = Keychain.passwordWithoutPrompt(for: id) else { return [] }
@@ -338,6 +356,7 @@ final class AIPanelModel: ObservableObject {
         case .local: return ("macOS (local shell on the engineer's Mac)", "local shell")
         case .web: return ("a device's web interface (no terminal output)", "web page")
         case .files: return ("a file browser (no terminal output)", "files tab")
+        case .desktop: return ("a remote desktop (no terminal output)", "remote desktop tab")
         case .ping: return ("a ping monitor (no terminal output)", "ping tab")
         }
     }
@@ -413,6 +432,7 @@ final class AIPanelModel: ObservableObject {
     /// that asked for it: after New Chat + a new send, an old "not signed
     /// in" must not end the new turn's stream.
     private func prepared(_ outcome: AIRunPrep.Outcome, provider: AIProvider, session: UUID, turn: UUID) {
+        let session = moves.current(session)
         guard conversations[session]?.isCurrent(turn: turn) == true else {
             if case .ready(_, let spec) = outcome { for path in spec.cleanup { try? FileManager.default.removeItem(atPath: path) } }
             return
@@ -460,6 +480,7 @@ final class AIPanelModel: ObservableObject {
     }
 
     private func handle(_ event: AIStreamEvent, session: UUID, run: AIProcessRun?) {
+        let session = moves.current(session)
         guard let run, runs.isCurrent(run, for: session), conversations[session]?.running == true else { return }
         if case .delta(let text) = event {
             if deltas.add(text, for: session) {
@@ -489,6 +510,7 @@ final class AIPanelModel: ObservableObject {
     }
 
     private func ended(_ ending: AIProcessRun.Ending, session: UUID, run: AIProcessRun?) {
+        let session = moves.current(session)
         guard let run, runs.ended(run, for: session) else { return }
         flushDeltas(session)
         let provider = conversations[session]?.provider

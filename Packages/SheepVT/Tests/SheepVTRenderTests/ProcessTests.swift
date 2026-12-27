@@ -137,6 +137,13 @@ private nonisolated func blockThisThread(for seconds: Double) {
     while nanosleep(&request, &remaining) != 0 && errno == EINTR { request = remaining }
 }
 
+/// Longer still, for up to 20 s, until the reader has hit the cap: on a busy Mac the child has not written that much
+/// after two seconds, and the test failed without a fault (twice on 2026-12-27, beside the other suites).
+@MainActor private func blockThisThread(untilStalled process: LocalProcess) {
+    let end = Date() + 20
+    while process.readStallCount == 0, Date() < end { blockThisThread(for: 0.05) }
+}
+
 /// Polls `condition` until it holds or `timeout` elapses, letting the main queue run in between.
 @MainActor
 @discardableResult
@@ -551,6 +558,7 @@ private func run(
         ))
         // The stall. Nothing can reach the delegate for these two seconds.
         blockThisThread(for: 2)
+        blockThisThread(untilStalled: process)
         let duringStall = sampler.peak
         let stalls = process.readStallCount
         let pending = process.pendingByteCount
@@ -601,6 +609,7 @@ private func run(
             ))
             pid = process.pid
             blockThisThread(for: 1.5)
+            blockThisThread(untilStalled: process)
             // Still holding the main thread: the drain this stall scheduled has not run yet, so
             // the reader is still suspended right now, and this is the moment the tab closes.
             #expect(process.readStallCount > 0, "the reader was not paused; the test proves nothing")
@@ -629,6 +638,7 @@ private func run(
         ))
         let pid = process.pid
         blockThisThread(for: 1.5)
+        blockThisThread(untilStalled: process)
         #expect(process.readStallCount > 0, "the reader was not paused; the test proves nothing")
         // SIGHUP lands while the source is suspended and the buffer is over its cap.
         process.terminate()

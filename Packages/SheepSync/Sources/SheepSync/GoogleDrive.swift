@@ -12,6 +12,7 @@ public actor GoogleAccount: GoogleAccountProtocol {
     public let client: GoogleClient
     private var refreshToken: String
     private var accessToken: String?
+    private var latestIDToken: String?
     private var expiry = Date.distantPast
     private let session: URLSession
     /// Called when Google rotates the refresh token, so it can be stored.
@@ -53,6 +54,7 @@ public actor GoogleAccount: GoogleAccountProtocol {
     private func store(_ answer: GoogleOAuth.TokenResponse) {
         guard !revoked else { return }
         accessToken = answer.accessToken
+        latestIDToken = answer.idToken
         // A minute early: a token that expires in flight is a 401 for nothing.
         expiry = Date().addingTimeInterval(TimeInterval(max(answer.expiresIn - 60, 30)))
         if let rotated = answer.refreshToken, rotated != refreshToken {
@@ -70,6 +72,9 @@ public actor GoogleAccount: GoogleAccountProtocol {
               (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
         return GoogleOAuth.parseUserInfo(data)
     }
+
+    /// Lives as long as the access token it came with.
+    public func idToken() async -> String? { (try? await token()) == nil ? nil : latestIDToken }
 
     /// After a 401: the next `token()` asks Google again.
     public func invalidate() { accessToken = nil; expiry = .distantPast }

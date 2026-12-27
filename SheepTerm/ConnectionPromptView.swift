@@ -30,6 +30,8 @@ nonisolated struct ConnectionPrompt: Sendable {
     /// The server refused the last answer on this same connection and lets
     /// the user try again: the same page, field empty, a red line under it.
     var rejected = false
+    /// Its own words for that, when it gave any.
+    var why: String?
 
     var isSecure: Bool {
         switch step {
@@ -73,7 +75,7 @@ extension ConnectionPrompt {
 
     /// The text question's page (stage, red line, buttons).
     var plan: ConnectionCardPlan.Page? {
-        planQuestion.map { ConnectionCardPlan.question($0, rejected: rejected) }
+        planQuestion.map { ConnectionCardPlan.question($0, rejected: rejected, why: why) }
     }
 }
 
@@ -81,8 +83,6 @@ extension ConnectionPrompt {
 struct ConnectionCardHeader {
     let title: String
     let subtitle: String
-    /// "name — address", the title of the window-centred form (narrow pane).
-    let windowTitle: String
 }
 
 /// A web tab's untrusted certificate (`WebTabController`): the same question
@@ -97,6 +97,8 @@ struct WebCertificateQuestion {
     /// "Trust & Connect" is offered only for the saved host's own server —
     /// a third-party server on the page can be let in once, never pinned.
     let canTrust: Bool
+    /// It showed a key when it was trusted and shows none now: there is nothing to compare.
+    var noKey = false
 }
 
 /// What the card shows below the stage track.
@@ -141,8 +143,10 @@ final class ConnectionCardModel: ObservableObject {
     /// The page being shown replaced one that had the keyboard: its field
     /// takes the caret on appear.
     @Published var focusOnAppear = false
-    /// Hosted in the window-centred panel: room for its title at the top.
-    @Published var inPanel = false
+    /// Over the window instead of in its pane (`ConnectionCardView.sit`).
+    @Published var floats = false
+    /// What is in the page's field. Here, not in the page: SwiftUI drops a field's text when the card changes places.
+    @Published var typed = ""
     /// Every stage the same size (the user's rule): the tallest page's
     /// height, measured once. nil while measuring.
     var fixedHeight: CGFloat?
@@ -156,16 +160,72 @@ final class ConnectionCardModel: ObservableObject {
     var onBusyCancel: (() -> Void)?
     var onFocus: (() -> Void)?
     var onTap: (() -> Void)?
+    /// The keyboard is still where it was when the card asked for it.
+    var mayFocus: (() -> Bool)?
 
     init(header: ConnectionCardHeader) {
         self.header = header
     }
 
-    /// At most once per page.
+    /// At most once per page — but the page stays after Open Known Hosts…, and its other buttons with it.
     func send(_ action: ConnectionCardAction) {
         guard let onAction else { return }
+        // Pages change in place: the second click of a double click must not trust a key nobody has seen yet.
+        switch action {
+        case .answer(.trust), .answer(.trustOnce):
+            if ProcessInfo.processInfo.systemUptime - shownAt < Self.unseen { return NSSound.beep() }
+        default: break
+        }
+        if case .openKnownHosts = action { return onAction(action) }
         self.onAction = nil
         onAction(action)
+    }
+
+    /// When the page came up.
+    var shownAt = 0.0
+    static let unseen = 0.5
+
+    /// Return in the field, or its button. `ConnectionCardPlan.Entry` decides: empty is not an answer the worker can use
+    /// (Escape cancels; Return on empty says no), and a second submit while waiting for the server answers nothing.
+    func submit() {
+        switch entry.submit(typed) {
+        case .send(let value):
+            typed = ""
+            half = nil
+            keepsKeys = true
+            if case .question(let prompt) = page, case .username = prompt.step { ahead = .init(); aheadRest = .init(at: ProcessInfo.processInfo.systemUptime, isReturn: true); aheadFor = (prompt.host, prompt.viaJump) }
+            send(.answer(.text(value)))
+            // The field is off now: the keyboard moves to the card, so Escape still reaches it.
+            DispatchQueue.main.async { [weak self] in self?.onTap?() }
+        case .refuseEmpty: NSSound.beep()
+        case .ignored: break
+        }
+    }
+
+    /// An answer is out, or the next page's field is not there yet: the keyboard is with the window for a moment, and still
+    /// this card's. Until it is somewhere else, or something else is pressed.
+    var keepsKeys = false
+    /// Typed before the password question came (nil: nothing is kept).
+    var ahead: ConnectionCardPlan.Ahead?
+    /// From its last key, or from the answer to the user name: by habit the password is typed right behind it.
+    var aheadRest: ConnectionCardPlan.Rest?
+    /// From the last key typed into this page's field and not sent yet: should the page go in the middle of it.
+    var half: ConnectionCardPlan.Rest?
+    /// Whose question it is for: every hop of a route is `viaJump`.
+    private var aheadFor = (host: "", viaJump: false)
+
+    /// The next page takes what was typed ahead, or it is gone; "Authenticating…" in between keeps it.
+    func takeAhead(for page: ConnectionCardPage) -> ConnectionCardPlan.Ahead? {
+        if case .progress = page { return nil }
+        defer { ahead = nil }
+        guard case .question(let prompt) = page, (prompt.host, prompt.viaJump) == aheadFor, ConnectionCardPlan.Ahead.fits(prompt.planQuestion, rejected: prompt.rejected) else { return nil }
+        return ahead
+    }
+
+    /// Tab never leaves the card: the next key view is the terminal beside it. "name, Tab, password, Return" is how a login
+    /// is typed, so after a user name it goes on to the password.
+    func tab() {
+        if case .question(let prompt) = page, case .username = prompt.step, !typed.isEmpty { submit() }
     }
 
     /// The stage track: SSH's five nodes, or a web tab's three (`webTrack`).
@@ -173,6 +233,10 @@ final class ConnectionCardModel: ObservableObject {
     /// A Files tab's track (`FilesPlan.cardNodes`): the SSH nodes with
     /// "Files" last, fewer for FTP / TFTP. nil = not a Files tab.
     @Published var filesTrack: [FilesPlan.CardNode]?
+    /// A Remote Desktop tab's track (`DesktopPlan.track`). nil = not one.
+    @Published var desktopTrack: [DesktopPlan.Node]?
+    /// Remote Desktop: the password page's Save box. Off at first, and kept over a wrong password.
+    @Published var savesLogin = false
 
     func escape() {
         switch page {
@@ -182,6 +246,8 @@ final class ConnectionCardModel: ObservableObject {
             case .cancelConnection: onBusyCancel?()
             }
         case .certificate: send(.answer(.cancel))
+        // The card is the pane until it connects; the tab goes by its own ×.
+        case .waiting: NSSound.beep()
         default: send(.close)
         }
     }
@@ -208,8 +274,8 @@ final class ConnectionCardModel: ObservableObject {
 /// stop: it handles Return/Escape on pages without a field and swallows every
 /// other key, so nothing typed here can reach the terminal view behind it
 /// (its next responder) and the device. `SessionTerminalHost` places it —
-/// centred over the dimmed terminal, or in a window-centred panel when the
-/// pane is too small. See ARCHITECTURE.md §15.
+/// centred over the dimmed terminal, or over the window when the pane is too
+/// small (`sit`). See ARCHITECTURE.md §15.
 final class ConnectionCardView: NSView {
     let model: ConnectionCardModel
     private let hosting: NSHostingView<ConnectionCardContent>
@@ -217,8 +283,7 @@ final class ConnectionCardView: NSView {
     /// The card's one size, every stage: measured from the host-key page
     /// (the tallest) once.
     static let cardSize: NSSize = {
-        let sample = ConnectionCardModel(header: ConnectionCardHeader(title: "sample", subtitle: "SSH 255.255.255.255:65535",
-                                                                      windowTitle: ""))
+        let sample = ConnectionCardModel(header: ConnectionCardHeader(title: "sample", subtitle: "SSH 255.255.255.255:65535"))
         let question = SSHWorker.HostKeyQuestion(host: "255.255.255.255", port: 65535, keyType: "ecdsa-sha2-nistp521",
                                                  fingerprint: "SHA256:" + String(repeating: "W", count: 43))
         sample.stage = .hostKey
@@ -229,8 +294,6 @@ final class ConnectionCardView: NSView {
         return NSSize(width: ceil(size.width), height: ceil(size.height))
     }()
 
-    /// The panel's title ("name — address") takes this much at the top.
-    static let panelTitleBand: CGFloat = 14
     /// The card's width, every stage (content column 424 + 2 × 28): an
     /// SSH fingerprint fits on one line with its key type beside it.
     static let cardWidth: CGFloat = 480
@@ -239,23 +302,14 @@ final class ConnectionCardView: NSView {
     var stage: ConnectionStage { model.stage }
     var page: ConnectionCardPage { model.page }
 
-    var onFocus: (() -> Void)? {
-        get { model.onFocus }
-        set { model.onFocus = newValue }
-    }
-
-    /// In a pane (true) or inside the panel (false — the panel's title sits
-    /// in the top band, the content moves down under it).
-    var drawsChrome = true {
-        didSet { model.inPanel = !drawsChrome }
-    }
+    var onFocus: (() -> Void)?
 
     init(header: ConnectionCardHeader) {
         model = ConnectionCardModel(header: header)
         model.fixedHeight = Self.cardSize.height
         hosting = NSHostingView(rootView: ConnectionCardContent(model: model))
         super.init(frame: NSRect(origin: .zero, size: Self.cardSize))
-        translatesAutoresizingMaskIntoConstraints = false
+        autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin, .maxYMargin]
         hosting.translatesAutoresizingMaskIntoConstraints = false
         addSubview(hosting)
         NSLayoutConstraint.activate([
@@ -265,6 +319,17 @@ final class ConnectionCardView: NSView {
             hosting.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
         model.onTap = { [weak self] in self?.takeKeyboard() }
+        model.mayFocus = { [weak self] in self?.mayFocus() ?? false }
+        model.onFocus = { [weak self] in self?.raise(); self?.onFocus?() }
+        NotificationCenter.default.addObserver(self, selector: #selector(themeChanged), name: Theme.terminalThemeDidChange, object: nil)
+    }
+
+    @objc private func themeChanged() { wearTheme(); model.objectWillChange.send() }
+
+    /// The ground is the terminal theme's, so its text is too: in a pane from the pane (`PaneLeafView.updateCard`), over the
+    /// window from here.
+    private func wearTheme() {
+        appearance = model.floats ? NSAppearance(named: Theme.currentTerminalTheme.isLight ? .aqua : .darkAqua) : nil
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -273,7 +338,12 @@ final class ConnectionCardView: NSView {
     /// handler. The keyboard stays with the card across pages.
     func show(stage: ConnectionStage, page: ConnectionCardPage, busyCancel: (() -> Void)? = nil,
               action: @escaping (ConnectionCardAction) -> Void) {
-        let hadKeyboard = hasKeyboard
+        let hadKeyboard = isMine
+        model.keepsKeys = hadKeyboard
+        let before = model.ahead, ahead = model.takeAhead(for: page)
+        if ahead != nil { rest = nil } else if before != nil, model.ahead == nil { rest = model.aheadRest }
+        model.shownAt = ProcessInfo.processInfo.systemUptime
+        if model.ahead == nil, ahead == nil { dead = 0 }
         if case .question(let prompt) = page {
             model.entry = ConnectionCardPlan.Entry(question: prompt.planQuestion)
         } else {
@@ -283,15 +353,442 @@ final class ConnectionCardView: NSView {
         model.focusOnAppear = hadKeyboard
         model.stage = stage
         model.page = page
+        // Its first letters were refused, before there was a field: a password without them must not go out.
+        // Nor must its Return say No to a key question that came up in the middle of it.
+        if case .progress = page {} else {
+            // The latest: this card may still have one of a connection long gone.
+            // A password typed ahead with its Return begins nothing itself; what was typed behind that Return does.
+            if ahead?.submits != false { rest = .latest(rest, refused, model.half) }
+            refused = nil
+            model.half = nil
+        }
+        model.typed = ahead?.text ?? ""
+        keepsAhead = !model.typed.isEmpty
+        userSelects = false
+        selectsTyped = ahead?.selected == true && ahead?.submits == false
         model.pageID &+= 1
+        Self.pages += 1; number = Self.pages
         model.onAction = action
+        if ahead?.submits == true {
+            submits = true
+            DispatchQueue.main.async { [weak self, id = model.pageID] in
+                guard let self else { return }
+                submits = false
+                if model.pageID == id { model.submit() }
+            }
+        }
         if hadKeyboard {
+            asked = window?.firstResponder
             // After SwiftUI has installed the new page.
-            DispatchQueue.main.async { [weak self] in self?.takeKeyboard() }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if mayFocus() { takeKeyboard() } else { model.focusOnAppear = false }
+            }
         }
     }
 
+    // MARK: - place
+
+    /// A page shown while the card had the keyboard focuses its field as it appears — once. SwiftUI says "appear" again each
+    /// time the tab or the pane comes back, when the keyboard may be somewhere else.
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil { model.focusOnAppear = false; endDrag() }
+        else { model.shownAt = ProcessInfo.processInfo.systemUptime }     // made behind another tab, it is seen only now
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        for name in [NSMenu.willSendActionNotification, NSMenu.didSendActionNotification] { NotificationCenter.default.removeObserver(self, name: name, object: nil) }
+        guard newWindow != nil else { return }
+        NotificationCenter.default.addObserver(self, selector: #selector(menuActs), name: NSMenu.willSendActionNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(menuActed), name: NSMenu.didSendActionNotification, object: nil)
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { [weak self] event in
+            guard let self, let window, event.window === window else { return event }
+            return event.type == .keyDown ? key(event) : press(event)
+        }
+    }
+
+    /// Every page of every card has its own number, and `last` is the last press on any of them.
+    private static var pages = 0
+    private var number = 0
+    private static var last: (time: Double, at: NSPoint, page: Int)?
+    /// The second press of a double click counts only on the page the first was made on. It was for the button that was there:
+    /// Connect had become Cancel, a failed tab's Close the Connect Once of the next host, or of a neighbour whose card moved here.
+    private func isLate(_ event: NSEvent) -> Bool {
+        let at = event.locationInWindow
+        // Not longer than a second, whatever the user's double-click speed: two buttons of two pages are often in one place.
+        let within = min(max(ConnectionCardModel.unseen, NSEvent.doubleClickInterval), 1)
+        let first = Self.last.flatMap { event.timestamp - $0.time < within && hypot(at.x - $0.at.x, at.y - $0.at.y) < 10 ? $0.page : nil }
+        // A third press is as late as the second.
+        Self.last = (event.timestamp, at, first ?? number)
+        return first ?? number != number
+    }
+
+    /// Paste chosen in a menu: no key press, but what ⌘V does here goes for it too. ⌘V itself goes through the menu as well.
+    private func menuPastes(_ note: Notification) -> Bool {
+        guard !pastesByKey, let action = (note.userInfo?["MenuItem"] as? NSMenuItem)?.action else { return false }
+        return [#selector(NSText.paste(_:)), #selector(NSTextView.pasteAsPlainText(_:))].contains(action)
+    }
+    private var pastesByKey = false
+
+    @objc private func menuActs(_ note: Notification) {
+        if menuPastes(note), hasKeyboard, let text = window?.firstResponder as? NSTextView, text.isEditable { caretBehind(text) }
+    }
+
+    @objc private func menuActed(_ note: Notification) {
+        if menuPastes(note), isMine || isNext {
+            // Chosen for this page: the end of a rest, as a press is. Without a field it went nowhere, and begins one.
+            if model.hasField { rest = nil; model.half = .init(at: ProcessInfo.processInfo.systemUptime, isReturn: false) } else {
+                refused = .init(at: ProcessInfo.processInfo.systemUptime, isReturn: false)
+                if model.ahead != nil { model.aheadRest = refused }
+            }
+        }
+        if (note.userInfo?["MenuItem"] as? NSMenuItem)?.action == #selector(NSText.selectAll(_:)), hasKeyboard { userSelects = true }
+    }
+
+    /// SwiftUI's buttons and selectable texts say nothing to this view, so it looks at the events themselves.
+    private var monitor: Any?
+
+    /// A press anywhere on the card, a button too, gives it the keyboard and chooses its pane: what is typed after
+    /// "Trust & Connect" is the password, and it must not go to the terminal that had the keyboard before.
+    private func press(_ event: NSEvent) -> NSEvent? {
+        dead = 0
+        rest = nil
+        refused = nil
+        model.aheadRest = nil
+        model.half = nil
+        guard let hit = hit(by: event) else { model.keepsKeys = false; return event }
+        if isLate(event) { NSSound.beep(); return nil }
+        keepsAhead = false
+        selectsTyped = false
+        userSelects = sequence(first: hit, next: \.superview).contains { ($0 as? NSTextField)?.isEditable == true }
+        // In the field the press itself does both, and puts the caret where it was made.
+        if !hasKeyboard, (hit as? NSTextField)?.isEditable != true { takeKeyboard() }
+        if model.floats, isGround(convert(event.locationInWindow, from: nil)) { drag(from: event) }
+        return event
+    }
+
+    private func key(_ event: NSEvent) -> NSEvent? {
+        if !hasKeyboard, window?.firstResponder !== window { model.keepsKeys = false }
+        guard isMine || isNext else { dead = 0; rest = nil; refused = nil; return event }
+        Self.last = nil                      // typed in between: no double click any more
+        // Held a moment too long, they would answer the next page too, and the next tab's.
+        if event.isARepeat, event.keyCode == 53 || Self.isReturn(event) { return nil }
+        let held = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        // Typed ahead with its Return, and about to be sent: nothing more goes into it.
+        if submits, event.keyCode != 53, held.isDisjoint(with: [.command, .control]) { refuse(event); NSSound.beep(); return nil }
+        if let begun = Self.elsewhere(before: event) { rest = .latest(rest, begun) }
+        if rest != nil {
+            // A paste is typing as well; into a field that hides it, it is the whole password at last.
+            let pastes = Self.pastes(event)
+            var hides = false; if case .question(let prompt) = model.page { hides = ConnectionCardPlan.Ahead.fits(prompt.planQuestion, rejected: false) }
+            // Meant for what was there before; nobody has read this page yet, and it would close the tab.
+            if event.keyCode == 53, case .failure = model.page, rest?.runs(at: event.timestamp) == true { rest = nil; NSSound.beep(); return nil }
+            if event.keyCode == 53 || pastes && hides || rest?.takes(at: event.timestamp, isReturn: Self.isReturn(event)) != true { rest = nil }
+            else if pastes || held.isDisjoint(with: [.command, .control]) { NSSound.beep(); return nil }       // ⌘A, ⌃W and the like go on
+        }
+        if model.hasField { model.half = Self.isReturn(event) ? nil : Self.typed(model.half, event) }
+        // Shift with an arrow, Home, End, Page Up or Down; ⌃⇧A and its like; ⌘A.
+        let selects = held.contains(.shift) && ((115...126).contains(event.keyCode) && event.keyCode != 117 || held.contains(.control))
+            || held == .command && Self.isKey(event, "a")
+        // Selecting and clearing what no field shows yet.
+        let waits = model.ahead != nil && !model.hasField
+        if waits { model.aheadRest = .init(at: event.timestamp, isReturn: Self.isReturn(event)) }
+        if waits || awaitsCaret {
+            if held == .command, Self.isKey(event, "a") {
+                if waits { model.ahead?.select() } else { selectsTyped = true }
+                return nil
+            }
+            if Self.clears(event) {
+                dead = 0
+                if waits { model.ahead?.clear() } else { model.typed = ""; selectsTyped = false }
+                return nil
+            }
+        }
+        if !model.hasField, !waits || model.ahead?.submits == true { refuse(event) }
+        guard held.isDisjoint(with: [.command, .control]) else {
+            if hasKeyboard, selects { userSelects = true }
+            return held == .command && Self.isKey(event, "v") ? paste(event) : event
+        }
+        if waits { return type(ahead: event) }
+        let text = window?.firstResponder as? NSTextView
+        if awaitsCaret { return type(before: event) }
+        if let text, text.isEditable {
+            keepsAhead = false
+            if selects { userSelects = true } else { caretBehind(text) }
+            // An accent typed before the caret came: its letter goes in with it.
+            if dead != 0, event.keyCode != 53 {
+                let s = characters(event)
+                if !s.isEmpty { text.insertText(s, replacementRange: NSRange(location: NSNotFound, length: 0)) }
+                if !Self.isEnd(event) { return nil }
+            }
+        }
+        if event.modifierFlags.contains(.option) { return event }
+        if text?.hasMarkedText() == true { return event }                // the input method's own
+        switch event.keyCode {
+        case 48: model.tab(); return nil
+        // A fingerprint or a message being selected has the keyboard: Return still answers the page.
+        case 36, 76: if let text, !text.isEditable { keyDown(with: event); return nil }
+        default: break
+        }
+        return event
+    }
+
+    /// The page has its field, and the caret is not in it, or its text not yet: that is still on its way there, and a key put
+    /// in now would be written over by it, or it by the key.
+    private var awaitsCaret: Bool {
+        guard model.hasField else { return false }
+        guard let text = window?.firstResponder as? NSTextView else { return true }
+        return keepsAhead && text.isEditable && (text.string as NSString).length != (model.typed as NSString).length
+    }
+
+    /// A field that gets the caret selects all it holds, a moment late sometimes: what comes now goes after the text, not over
+    /// it. What the user selected is theirs to replace.
+    private func caretBehind(_ text: NSTextView) {
+        let n = (text.string as NSString).length
+        if selectsTyped { selectsTyped = false; userSelects = false; return text.setSelectedRange(NSRange(location: 0, length: n)) }
+        if userSelects { userSelects = false }
+        else if n > 0, text.selectedRange() == NSRange(location: 0, length: n) { text.setSelectedRange(NSRange(location: n, length: 0)) }
+    }
+
+    /// A layout with other letters may say the Latin one in only one of the two.
+    private static func isKey(_ event: NSEvent, _ letter: String) -> Bool { event.characters?.lowercased() == letter || event.charactersIgnoringModifiers?.lowercased() == letter }
+
+    /// ⌘V as it is typed after a user name, by who has the password from a password manager: kept like typed letters.
+    private func paste(_ event: NSEvent) -> NSEvent? {
+        dead = 0
+        let waits = model.ahead != nil && !model.hasField
+        guard waits || awaitsCaret else {
+            if let text = window?.firstResponder as? NSTextView, text.isEditable { caretBehind(text) }
+            pastesByKey = true
+            DispatchQueue.main.async { [weak self] in self?.pastesByKey = false }
+            return event
+        }
+        let s = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .newlines) ?? ""
+        if waits { if model.ahead?.type(s) != true { NSSound.beep() } } else { put(before: s) }
+        return nil
+    }
+
+    /// An accent waiting for its letter (a dead key), in a key press the input system does not see.
+    private var dead: UInt32 = 0
+
+    /// The password typed ahead is sent in the next turn of the loop.
+    private var submits = false
+
+    // Typing that no card took: the last letters of a word can still go into the field a tab was opened from (the search, a
+    // sheet that is closing), and the caret comes into the card in the middle of it. When, never what.
+    private static var keys: (last: (at: Double, rest: ConnectionCardPlan.Rest?), before: (at: Double, rest: ConnectionCardPlan.Rest?)) = ((0, nil), (0, nil))
+    private static var takenAt = 0.0
+    private static var watch: Any?
+
+    static func watchTyping() {
+        guard watch == nil else { return }
+        watch = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { event in
+            // Return ends what was typed there: it is what opened the tab. So does a command, as a press.
+            let ends = event.type == .leftMouseDown || isReturn(event) || event.modifierFlags.contains(.command) && !pastes(event)
+            keys = ((event.timestamp, ends ? nil : typed(keys.last.rest, event)), keys.last)
+            return event
+        }
+    }
+
+    /// A command the app's own monitor kept (⌘W ⌘T ⇧⌘H): macOS calls the monitors in no fixed order, `watch` may not have seen it.
+    static func took(_ command: NSEvent) { keys = ((command.timestamp, nil), keys.last) }
+
+    /// The rest of what was typed somewhere else right before this key, the card's. (Whether `watch` sees a key before the
+    /// card or after it is up to macOS.)
+    private static func elsewhere(before event: NSEvent) -> ConnectionCardPlan.Rest? {
+        let key = keys.last.at < event.timestamp ? keys.last : keys.before, taken = takenAt
+        takenAt = event.timestamp
+        return key.at > taken && key.rest?.runs(at: event.timestamp) == true ? key.rest : nil
+    }
+
+    private static func isReturn(_ event: NSEvent) -> Bool { event.keyCode == 36 || event.keyCode == 76 }
+    /// Return and Tab: they end what is being typed.
+    private static func isEnd(_ event: NSEvent) -> Bool { [36, 76, 48].contains(event.keyCode) }
+
+    /// The characters of a key press: its own, or put together with the accent before it. An accent with nothing after it
+    /// (Return) is typed as itself; Backspace takes it away. Empty: nothing yet.
+    private func characters(_ event: NSEvent) -> String {
+        let own = event.characters ?? ""
+        if dead == 0, !own.isEmpty { return own }
+        if event.keyCode == 51 { dead = 0; return "" }
+        let end = Self.isEnd(event), s = AuthPrompt.typed(keyCode: end ? 49 : event.keyCode, end ? [] : event.modifierFlags, dead: &dead)
+        if s == nil { dead = 0 }
+        var a = ConnectionCardPlan.Ahead()
+        if a.type(s ?? own) { return a.text }
+        if dead == 0 { NSSound.beep() }
+        return ""
+    }
+
+    /// A key that writes something. Not Space: it presses a button.
+    private static func isLetter(_ event: NSEvent) -> Bool {
+        guard let c = event.characters?.unicodeScalars.first?.value else { return false }
+        return c > 0x20 && c != 0x7F && !(0xF700...0xF8FF).contains(c)
+    }
+
+    /// ⌘⌫, ⌥⌫, ⌃U: by the letter, or by the key's place where the layout has no Latin one.
+    static func clears(_ event: NSEvent) -> Bool {
+        let held = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if event.keyCode == 51 { return held == .command || held == .option }
+        return held == .control && (event.characters == "\u{15}" || isKey(event, "u") || event.keyCode == 32 && event.charactersIgnoringModifiers?.first?.isASCII != true)
+    }
+
+    /// What was typed on a page without a field. `SessionTerminalHost` counts what its terminal took before there was a card.
+    var refused: ConnectionCardPlan.Rest?
+    private func refuse(_ event: NSEvent) {
+        refused = Self.typed(refused, event)
+    }
+    /// The rest after a key that nothing here took. A dead key (´ ^) has no characters yet, and is one as well.
+    static func typed(_ rest: ConnectionCardPlan.Rest?, _ event: NSEvent) -> ConnectionCardPlan.Rest? {
+        let isLetter = event.modifierFlags.isDisjoint(with: [.command, .control]) ? isLetter(event) || isAccent(event) : pastes(event)
+        return event.keyCode == 53 ? nil : .refused(rest, isLetter: isLetter, isReturn: isReturn(event), at: event.timestamp)
+    }
+    /// Other keys have no characters either and type nothing: Globe, Dictation, the one that changes the input source.
+    private static func isAccent(_ event: NSEvent) -> Bool {
+        guard event.characters?.isEmpty == true else { return false }
+        var dead: UInt32 = 0
+        _ = AuthPrompt.typed(keyCode: event.keyCode, event.modifierFlags, dead: &dead)
+        return dead != 0
+    }
+    static func pastes(_ event: NSEvent) -> Bool { event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command && isKey(event, "v") }
+    /// The page is another one than what was being typed ahead for: the rest of that is swallowed.
+    private var rest: ConnectionCardPlan.Rest?
+    /// Typed for the session this one replaced, whose first page was up at once.
+    func inherit(_ typed: ConnectionCardPlan.Rest) { rest = .latest(rest, typed) }
+    /// The same, for who takes the card down.
+    var halfTyped: ConnectionCardPlan.Rest? { model.ahead != nil ? model.aheadRest : .latest(rest, refused, model.half) }
+
+    /// The password's first letters, while the server has not asked for it yet.
+    private func type(ahead event: NSEvent) -> NSEvent? {
+        switch event.keyCode {
+        case 53: dead = 0; model.aheadRest = nil; keyDown(with: event)
+        case 48: break
+        case 51 where dead == 0: model.ahead?.delete()
+        case 36 where dead == 0, 76 where dead == 0: model.ahead?.enter()
+        default:
+            let s = characters(event)
+            if !s.isEmpty, model.ahead?.type(s) != true { NSSound.beep() }
+            if Self.isEnd(event) { model.ahead?.enter() }
+        }
+        return nil
+    }
+
+    /// The page has text typed before its field had the caret.
+    private var keepsAhead = false
+    /// The selection in the field is the user's: a press, Shift and an arrow, Select All.
+    private var userSelects = false
+    /// ⌘A before the field had the caret: done as it has it.
+    private var selectsTyped = false
+
+    /// The page has its field, and the caret is not in it yet: SwiftUI takes a moment. Return would say Cancel here.
+    private func type(before event: NSEvent) -> NSEvent? {
+        keepsAhead = true
+        switch event.keyCode {
+        case 53: dead = 0; keyDown(with: event)
+        case 51 where dead == 0:
+            if selectsTyped { model.typed = ""; selectsTyped = false } else if !model.typed.isEmpty { model.typed.removeLast() }
+        default:
+            if dead != 0 || !Self.isEnd(event) { let s = characters(event); if !s.isEmpty { put(before: s) } }
+            if event.keyCode == 48 { model.tab() } else if Self.isEnd(event) { model.submit() }
+        }
+        return nil
+    }
+
+    private func put(before s: String) {
+        keepsAhead = true
+        var a = ConnectionCardPlan.Ahead()
+        if a.type(s) { model.typed = (selectsTyped ? "" : model.typed) + a.text; selectsTyped = false } else { NSSound.beep() }
+    }
+
+    private weak var pane: NSView?
+    /// Several cards over one window: each a step further down and right, so that every one can be reached.
+    private var step = 0
+    private var dragMonitor: Any?
+    private(set) var isDragged = false
+
+    /// Puts the card where it belongs: centred in `pane`, or — a pane smaller than the card, whose font never shrinks —
+    /// over the middle of the pane's window. Called again whenever the pane changes its size or its window. Never a window
+    /// of its own (until 6.2 (31)): two windows have two first responders, and the card's took the keys, the pastes and the
+    /// focus meant for the pane beside it. And beside the window's content, never in it: that is SwiftUI's view, which shows
+    /// a view of ours once and no more after it was somewhere else (6.2 (33): an unseen card with the keyboard).
+    func sit(in pane: NSView) {
+        guard let window = pane.window, let content = window.contentView else {
+            // Hidden with its pane. A pane this card has left for another one has no say.
+            if self.pane === pane || superview == nil { put(in: pane, floating: false) }
+            return
+        }
+        self.pane = pane
+        // Not laid out yet (0×0 on the first pass): stays where it is, the real size comes at once (review 6.0 (2)).
+        let laidOut = pane.bounds.width > 0 && pane.bounds.height > 0
+        if !laidOut, superview != nil, self.window != nil { return }
+        put(in: pane, floating: laidOut && !ConnectionCardPlan.cardFits(card: Self.cardSize, in: pane.bounds.size), over: content.superview ?? content)
+    }
+
+    private func put(in pane: NSView, floating: Bool, over content: NSView? = nil) {
+        let home = floating ? content ?? pane : pane
+        if superview === home, floating { return }                    // where it is, or where it was dragged to
+        let hadKeyboard = hasKeyboard, moved = superview !== home
+        model.floats = floating
+        if moved {
+            model.focusOnAppear = hadKeyboard          // SwiftUI's onAppear runs again in the new place
+            let others = home.subviews.compactMap { $0 as? ConnectionCardView }
+            step = floating ? (0...).first { n in !others.contains { $0.step == n } }! : 0
+            // Under the card being typed in.
+            if let busy = others.first(where: \.hasKeyboard), !hadKeyboard { home.addSubview(self, positioned: .below, relativeTo: busy) }
+            // Above the content, below the window's own buttons.
+            else { home.addSubview(self, positioned: .above, relativeTo: others.last ?? (floating ? pane.window?.contentView : nil)) }
+        }
+        wearTheme()
+        let by = floating ? CGFloat(ConnectionCardPlan.step(step, card: Self.cardSize, in: home.bounds.size)) : 0, down = home.isFlipped ? by : -by
+        frame = NSRect(x: (home.bounds.midX - Self.cardSize.width / 2 + by).rounded(), y: (home.bounds.midY - Self.cardSize.height / 2 + down).rounded(),
+                       width: Self.cardSize.width, height: Self.cardSize.height)
+        if moved, hadKeyboard { takeKeyboard() }
+    }
+
+    /// The card being used is in front of the others — moved under it, not it over them: it may hold the first responder.
+    private func raise() {
+        guard model.floats, let home = superview, let at = home.subviews.firstIndex(of: self) else { return }
+        for other in home.subviews[(at + 1)...] where other is ConnectionCardView { home.addSubview(other, positioned: .below, relativeTo: self) }
+    }
+
+    /// Everything but the band and the buttons under it: the track, the titles, the margins.
+    private func isGround(_ p: NSPoint) -> Bool {
+        let up = isFlipped ? bounds.height - p.y : p.y
+        return up > 10 + 20 + 30 + ConnectionCardContent.slotGap + CardBand.size.band || up < 30 || p.x < 38 || p.x > bounds.width - 38
+    }
+
+    /// Out of the way of what it covers. Not by SwiftUI's gesture: that one now and then never saw a first drag, and measures
+    /// in the card itself, which moves with the pointer.
+    private func drag(from press: NSEvent) {
+        endDrag()
+        guard let window, let home = superview else { return }
+        let at = home.convert(press.locationInWindow, from: nil), start = at
+        let grab = NSPoint(x: at.x - frame.minX, y: at.y - frame.minY)
+        dragMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { [weak self, weak home] event in
+            guard let self else { return event }
+            if let home, superview === home, event.window === window {
+                let at = home.convert(event.locationInWindow, from: nil)
+                if hypot(at.x - start.x, at.y - start.y) >= 3 { isDragged = true }
+                if isDragged { setFrameOrigin(NSPoint(x: max(0, min(home.bounds.width - frame.width, at.x - grab.x)), y: max(0, min(home.bounds.height - frame.height, at.y - grab.y)))) }
+            }
+            if event.type == .leftMouseUp { endDrag() }
+            return event
+        }
+    }
+
+    private func endDrag() {
+        if let dragMonitor { NSEvent.removeMonitor(dragMonitor) }
+        dragMonitor = nil; isDragged = false
+    }
+
     // MARK: - keyboard
+
+    /// Who had the keyboard when the card asked for it. The caret gets into its field a moment later: somebody else who took
+    /// the keyboard meanwhile keeps it. A field that was taken away leaves it with the window itself.
+    private weak var asked: NSResponder?
+    private func mayFocus() -> Bool {
+        guard let window, let now = window.firstResponder else { return true }
+        return hasKeyboard || now === window || now === asked
+    }
 
     /// Whether the keyboard is in this card (a field's editor, a control, or
     /// the card itself).
@@ -305,14 +802,35 @@ final class ConnectionCardView: NSView {
         return false
     }
 
+    /// The keyboard is in the card, or with nobody since its field was answered.
+    var isMine: Bool { hasKeyboard || model.keepsKeys && window != nil && window?.firstResponder === window }
+
+    /// The keyboard is on its way here: this is the pane in front, and the terminal under the card has it and hands it on, or
+    /// nobody has it (a tab just opened, or put in another one's place). What is typed now is typed for this page; let go, its
+    /// first letter would be lost.
+    private var isNext: Bool {
+        guard let window, let pane, let now = window.firstResponder, now === window || (now as? NSView).map({ pane.isDescendant(of: $0) }) == true,
+              let front = Self.paneInFront() else { return false }
+        return pane.isDescendant(of: front)
+    }
+    /// The chosen pane's view (`AppModel`).
+    static var paneInFront: () -> NSView? = { nil }
+
+    /// Asked for while it was in no window (Reconnect in a Files tab): taken as it comes into one, from nobody else.
+    var claimsKeyboard = false
+
     /// Gives the card the keyboard: the page's field, or the card itself (so
     /// Return and Escape answer the page). False without a window.
     @discardableResult
     func takeKeyboard() -> Bool {
         guard let window else { return false }
-        if window is ConnectionCardPanel, !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
+        raise()
         if model.hasField {
-            if !(hasKeyboard && window.firstResponder is NSTextView) { model.focusRequest &+= 1 }
+            if !(hasKeyboard && window.firstResponder is NSTextView) {
+                asked = window.firstResponder
+                model.focusOnAppear = true          // the page may not be drawn yet: a field sees no change it was born with
+                model.focusRequest &+= 1
+            }
             return true
         }
         if window.firstResponder === self { return true }
@@ -324,6 +842,11 @@ final class ConnectionCardView: NSView {
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
         if ok { model.onFocus?() }
+        // A click on the tab's chip or header gives the keyboard to the card. On a page with a field it belongs in the
+        // field: on the card itself typing would beep and Return would cancel. Not from in here: the window is mid-change.
+        if ok, model.hasField {
+            DispatchQueue.main.async { [weak self] in if let self, self.model.hasField, self.window?.firstResponder === self { self.takeKeyboard() } }
+        }
         return ok
     }
 
@@ -363,6 +886,56 @@ final class ConnectionCardView: NSView {
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: .arrow)
     }
+
+    // The next responder is the terminal under it: its menu, or a press for a program that takes the mouse.
+    override func rightMouseDown(with event: NSEvent) {}
+    override func rightMouseDragged(with event: NSEvent) {}
+    override func rightMouseUp(with event: NSEvent) {}
+    override func otherMouseDown(with event: NSEvent) {}
+    override func otherMouseDragged(with event: NSEvent) {}
+    override func otherMouseUp(with event: NSEvent) {}
+    override func mouseDragged(with event: NSEvent) {}
+    override func mouseUp(with event: NSEvent) {}
+}
+
+/// The card is gone in the middle of a password (a key opened the session, or a saved password the desktop): what is still
+/// typed of it is kept from the terminal, or the shell gets it with its Return. Ends by itself.
+final class StrayKeys {
+    private var rest: ConnectionCardPlan.Rest
+    private var monitor: Any?
+    /// nil once a press or Escape has ended it.
+    var running: ConnectionCardPlan.Rest? { monitor == nil ? nil : rest }
+
+    /// `isTarget`: the keys of this window go where they must not.
+    @discardableResult init(_ rest: ConnectionCardPlan.Rest, while isTarget: @escaping (NSWindow) -> Bool) {
+        self.rest = rest
+        // Holds itself until it ends.
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { event in
+            guard event.type == .keyDown, let window = event.window, event.keyCode != 53, isTarget(window) else { self.end(); return event }
+            guard self.rest.takes(at: event.timestamp, isReturn: event.keyCode == 36 || event.keyCode == 76) else { self.end(); return event }
+            // Not its own: ⌃C, a menu's key. It is typing all the same.
+            if !event.modifierFlags.isDisjoint(with: [.command, .control]), !ConnectionCardView.pastes(event) { return event }
+            NSSound.beep()
+            return nil
+        }
+    }
+
+    func end() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+    }
+}
+
+extension NSView {
+    /// The event is on this view or something in it, and not on what lies over it (another pane's connection card).
+    func isPressed(by event: NSEvent) -> Bool { hit(by: event) != nil }
+
+    /// What of this view it is on. Nothing while a sheet is over the window: a monitor sees the presses the window refuses.
+    func hit(by event: NSEvent) -> NSView? {
+        guard let window, event.window === window, window.attachedSheet == nil, let content = window.contentView,
+              let hit = (content.superview ?? content).hitTest(event.locationInWindow), hit.isDescendant(of: self) else { return nil }
+        return hit
+    }
 }
 
 /// The SwiftUI side of the card: four slots at fixed heights, top to
@@ -379,6 +952,9 @@ struct ConnectionCardContent: View {
             } else if let nodes = model.filesTrack {
                 StageTrack(nodes: nodes.map(StageTrack.node(for:)),
                            current: FilesPlan.cardIndex(model.stage, in: nodes), failed: isFailure)
+            } else if let nodes = model.desktopTrack {
+                StageTrack(nodes: nodes.map(StageTrack.node(for:)),
+                           current: DesktopPlan.index(model.stage, in: nodes), failed: isFailure)
             } else {
                 StageTrack(current: model.stage, failed: isFailure)
             }
@@ -393,15 +969,22 @@ struct ConnectionCardContent: View {
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 20)
-        .padding(.top, model.inPanel ? ConnectionCardView.panelTitleBand : 0)
         .frame(width: ConnectionCardView.cardWidth)
         // `popupChrome` adds 10 pt each side around this frame.
-        .frame(height: model.fixedHeight.map { $0 - 20 + (model.inPanel ? ConnectionCardView.panelTitleBand : 0) },
-               alignment: .top)
+        .frame(height: model.fixedHeight.map { $0 - 20 }, alignment: .top)
         .contentShape(Rectangle())
         .onTapGesture { model.onTap?() }
         .onExitCommand { model.escape() }
         .popupChrome()
+        // Over the window: the ground the veil gives it in a pane, and nothing of the panes showing through.
+        .background {
+            if model.floats {
+                RoundedRectangle(cornerRadius: 24)
+                    .fill(Color(nsColor: Theme.termBackgroundNS.blended(withFraction: 0.45, of: .black) ?? .black))
+                    .shadow(color: .black.opacity(0.5), radius: 8)
+                    .padding(10)
+            }
+        }
     }
 
     /// The space between two slots.
@@ -520,7 +1103,7 @@ struct ConnectionCardContent: View {
         case .question(let prompt):
             if case .hostKey(let question) = prompt.step {
                 if question.conflict != nil {
-                    ChangedHostKeyPage(model: model, question: question)
+                    ChangedHostKeyPage(model: model, question: question).id(model.pageID)      // `confirming` is this key's
                 } else {
                     HostKeyPage(model: model, question: question)
                 }
@@ -530,7 +1113,7 @@ struct ConnectionCardContent: View {
         case .certificate(let question):
             CertificatePage(model: model, question: question)
         case .waiting:
-            CardPage(content: { EmptyView() }, buttons: {
+            CardPage(content: { Color.clear }, buttons: {
                 CardButton(String(localized: "Connect"), role: .green, help: String(localized: "Return")) { model.send(.tryAgain) }
             })
         case .failure(_, let message, _, let plan):
@@ -674,55 +1257,37 @@ struct CardButton: View {
 private struct EntryPage: View {
     @ObservedObject var model: ConnectionCardModel
     let prompt: ConnectionPrompt
-    @State private var text = ""
-
-    private func submit() {
-        // `ConnectionCardPlan.Entry` decides: empty is not an answer the
-        // worker can use (Escape cancels; Return on empty says no), and a
-        // second submit while waiting for the server answers nothing.
-        switch model.entry.submit(text) {
-        case .send(let value):
-            text = ""
-            model.send(.answer(.text(value)))
-            // The field is off now: the keyboard moves to the card, so
-            // Escape still reaches it.
-            DispatchQueue.main.async { model.onTap?() }
-        case .refuseEmpty:
-            NSSound.beep()
-        case .ignored:
-            break
-        }
-    }
 
     var body: some View {
         CardPage(content: {
             // The content column's width, like the buttons under it (6.0 (10)).
-            PopupTextEntry(placeholder: placeholder, secure: prompt.isSecure, text: $text,
-                           focusTrigger: model.focusRequest, focusOnAppear: model.focusOnAppear,
-                           error: localizedNote(prompt.plan?.note),
-                           onSubmit: submit) { focused in
+            PopupTextEntry(placeholder: placeholder, secure: prompt.isSecure, text: $model.typed,
+                           focusTrigger: model.focusRequest, focusOnAppear: model.focusOnAppear, mayFocus: { model.mayFocus?() ?? true },
+                           error: localizedNote(prompt.plan?.note), saves: offersSave ? $model.savesLogin : nil,
+                           onSubmit: model.submit) { focused in
                 if focused { model.onFocus?() }
             }
             .disabled(model.entry.busy)
             .id(model.pageID)
         }, buttons: {
             CardButton(String(localized: "Cancel"), role: .neutral, help: String(localized: "Cancel the connection (Esc)")) { model.escape() }
-            CardButton(submitTitle, role: .green, help: String(localized: "Return"), busy: model.entry.busy, action: submit)
+            CardButton(submitTitle, role: .green, help: String(localized: "Return"), busy: model.entry.busy, action: model.submit)
         })
-        .onChange(of: model.pageID) { _, _ in text = "" }
 #if DEBUG
         // Screenshot runs only (compiled out of Release): SHEEPTERM_DEBUG_CARD_TYPE=<text>
         // types it into the FIRST password page and presses Connect through the real path.
         .onAppear {
             guard case .password = prompt.step, let value = Self.debugType.withLock({ v -> String? in defer { v = nil }; return v })
             else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { text = value; submit() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { model.typed = value; model.submit() }
         }
 #endif
     }
 #if DEBUG
     private static let debugType = Mutex<String?>(ProcessInfo.processInfo.environment["SHEEPTERM_DEBUG_CARD_TYPE"])
 #endif
+
+    private var offersSave: Bool { if case .password = prompt.step { return model.desktopTrack != nil }; return false }
 
     private var submitTitle: String {
         if case .submit(let title)? = prompt.plan?.returnKey {
@@ -836,9 +1401,9 @@ private struct CertificatePage: View {
     let question: WebCertificateQuestion
 
     var body: some View {
-        let lines = WebTrust.displayLines(question.fingerprint)
+        let lines = question.noKey ? (String(localized: "No key this time —"), String(localized: "it had one when you trusted it.")) : WebTrust.displayLines(question.fingerprint)
         CardPage(content: {
-            CardFingerprint(label: "SHA-256", lines: [lines.0, lines.1], danger: question.changed,
+            CardFingerprint(label: question.noKey ? String(localized: "KEY") : "SHA-256", lines: [lines.0, lines.1], danger: question.changed,
                             help: question.changed ? String(localized: "The certificate has CHANGED since you trusted it.")
                                                    : String(localized: "Untrusted certificate — compare the fingerprint before you trust it."))
         }, buttons: {
@@ -918,6 +1483,16 @@ struct StageTrack: View {
         return Node(label: stage.localizedLabel, symbol: stage.symbol)
     }
 
+    static func node(for desktop: DesktopPlan.Node) -> Node {
+        switch desktop {
+        case .connect: return webNodes[0]
+        case .certificate: return webNodes[1]
+        case .user: return node(for: .user as FilesPlan.CardNode)
+        case .password: return node(for: .password as FilesPlan.CardNode)
+        case .desktop: return Node(label: String(localized: "Desktop"), symbol: "display")
+        }
+    }
+
     let nodes: [Node]
     let current: Int
     let failed: Bool
@@ -979,65 +1554,10 @@ struct StageTrack: View {
     static let dot: CGFloat = 26
 }
 
-/// The window-centred form of the card, for a pane too small to hold it
-/// (the font never shrinks). A child window of the main window, NOT modal:
-/// the bridge waits, the app runs.
-final class ConnectionCardPanel: NSPanel {
-    var onClose: (() -> Void)?
-
-    init(title: String) {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: ConnectionCardView.cardSize.width, height: ConnectionCardView.cardSize.height),
-                   styleMask: [.titled, .closable, .fullSizeContentView],
-                   backing: .buffered, defer: false)
-        self.title = title
-        titlebarAppearsTransparent = true
-        isOpaque = false
-        backgroundColor = .clear
-        hasShadow = true
-        isMovableByWindowBackground = true
-        isReleasedWhenClosed = false
-        hidesOnDeactivate = false
-        becomesKeyOnlyIfNeeded = false
-        for type in [NSWindow.ButtonType.miniaturizeButton, .zoomButton] {
-            standardWindowButton(type)?.isHidden = true
-        }
-    }
-
-    override var canBecomeKey: Bool { true }
-
-    /// While the card has the keyboard here, a click in the window it floats
-    /// over hands the keyboard back FIRST, so that click lands (a tab chip,
-    /// a button): it took two clicks — the first only made the window key
-    /// (the user, 6.0 (2)). Every tab that uses the panel (SSH, Telnet,
-    /// serial, Files) gets it here.
-    private var clickMonitor: Any?
-
-    override func becomeKey() {
-        super.becomeKey()
-        guard clickMonitor == nil else { return }
-        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
-            if let self, let target = event.window, target !== self, target === self.parent, !target.isKeyWindow {
-                target.makeKey()
-            }
-            return event
-        }
-    }
-
-    override func resignKey() {
-        super.resignKey()
-        if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
-        clickMonitor = nil
-    }
-
-    /// The close button is the card's Close (Escape), never a bare close.
-    override func performClose(_ sender: Any?) { onClose?() }
-}
-
-/// Fills the session's terminal view while a card is up. In the pane it is
-/// the veil (the terminal keeps rendering underneath) and the card sits
-/// centred on it; when the card lives in a panel it is invisible and lets
-/// every click through. Reports size and window changes so the host can
-/// move the card between the two.
+/// Fills the session's terminal view while a card is up: the veil (the
+/// terminal keeps rendering underneath), with the card centred on it — or
+/// over the window, when the pane is too small for it. Reports size and
+/// window changes so the host can move the card between the two.
 final class ConnectionOverlayView: NSView {
     var onGeometryChange: (() -> Void)?
     /// A click on the veil, for a card that is not a `ConnectionCardView`
@@ -1048,14 +1568,6 @@ final class ConnectionOverlayView: NSView {
     static let veilDidChange = Notification.Name("SheepTerm.ConnectionOverlayView.veilDidChange")
     static let veilColor = NSColor.black.withAlphaComponent(0.45)
 
-    var veiled = true {
-        didSet {
-            guard veiled != oldValue else { return }
-            layer?.backgroundColor = veiled ? Self.veilColor.cgColor : nil
-            window?.invalidateCursorRects(for: self)
-            NotificationCenter.default.post(name: Self.veilDidChange, object: self)
-        }
-    }
     weak var card: ConnectionCardView?
 
     override init(frame frameRect: NSRect) {
@@ -1072,11 +1584,6 @@ final class ConnectionOverlayView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        guard veiled else { return nil }
-        return super.hitTest(point)
-    }
-
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     /// A click on the veil goes to the card, never to the terminal under it.
@@ -1085,8 +1592,17 @@ final class ConnectionOverlayView: NSView {
         onVeilClick?()
     }
 
+    override func rightMouseDown(with event: NSEvent) {}
+    override func rightMouseDragged(with event: NSEvent) {}
+    override func rightMouseUp(with event: NSEvent) {}
+    override func otherMouseDown(with event: NSEvent) {}
+    override func otherMouseDragged(with event: NSEvent) {}
+    override func otherMouseUp(with event: NSEvent) {}
+    override func mouseDragged(with event: NSEvent) {}
+    override func mouseUp(with event: NSEvent) {}
+
     override func resetCursorRects() {
-        if veiled { addCursorRect(bounds, cursor: .arrow) }
+        addCursorRect(bounds, cursor: .arrow)
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -1123,11 +1639,15 @@ extension ConnectionStage {
 /// writes it to that file.
 enum ConnectionCardGallery {
     static func show(writingTo path: String) {
-        let header = ConnectionCardHeader(title: "core-sw1", subtitle: "SSH 192.0.2.10:22", windowTitle: "")
+        let header = ConnectionCardHeader(title: "core-sw1", subtitle: "SSH 192.0.2.10:22")
         func prompt(_ step: ConnectionPrompt.Step, rejected: Bool = false, jump: Bool = false) -> ConnectionPrompt {
             var p = ConnectionPrompt(step: step, host: jump ? "bastion" : "core-sw1", viaJump: jump, tabHost: "core-sw1", fallbackText: "")
             p.rejected = rejected
             return p
+        }
+        func desktop(rejected: Bool) -> ConnectionPrompt {
+            var p = ConnectionPrompt(step: .password(account: "admin@win-srv1"), host: "win-srv1", viaJump: false, tabHost: "win-srv1", fallbackText: "")
+            p.rejected = rejected; return p
         }
         let key = SSHWorker.HostKeyQuestion(host: "192.0.2.10", port: 22, keyType: "ssh-ed25519",
                                             fingerprint: "SHA256:Xq3v9Lk2bWmT7pR1nA8sYc4eHd0uJf6gZo5iKw2ElQ")
@@ -1147,6 +1667,8 @@ enum ConnectionCardGallery {
                                  hostKeyProblem: false, plan: ConnectionCardPlan.failure(at: .password, offersKnownHosts: false, offersTryAgain: true)), false),
             (.hostKey, .certificate(WebCertificateQuestion(server: "https://192.0.2.1", fingerprint: String(repeating: "4f9a12c73e88b10d", count: 4),
                                                            changed: false, canTrust: true)), true),
+            (.password, .question(desktop(rejected: false)), false),
+            (.password, .question(desktop(rejected: true)), false),
         ]
         let size = ConnectionCardView.cardSize
         // Then the dangerous-command card (card J, 6.0 (11)): SSH, serial, telnet.
@@ -1159,11 +1681,15 @@ enum ConnectionCardGallery {
         root.wantsLayer = true
         root.layer?.backgroundColor = Theme.termBackgroundNS.blended(withFraction: 0.45, of: .black)?.cgColor
         for (index, sample) in samples.enumerated() {
-            let model = ConnectionCardModel(header: sample.2 ? ConnectionCardHeader(title: "fw.lab.example", subtitle: "https://192.0.2.1", windowTitle: "") : header)
+            let model = ConnectionCardModel(header: sample.2 ? ConnectionCardHeader(title: "fw.lab.example", subtitle: "https://192.0.2.1") : header)
             model.fixedHeight = size.height
             model.stage = sample.0
             model.page = sample.1
             model.webTrack = sample.2
+            if case .question(let p) = sample.1, p.tabHost == "win-srv1" {
+                model.header = ConnectionCardHeader(title: "win-srv1", subtitle: "RDP 192.0.2.20:3389")
+                model.desktopTrack = DesktopPlan.track(rdp: true, asksUser: true); model.savesLogin = p.rejected
+            }
             if case .question(let p) = sample.1 { model.entry = ConnectionCardPlan.Entry(question: p.planQuestion) }
             let host = NSHostingView(rootView: ConnectionCardContent(model: model))
             let col = index % columns, row = index / columns
@@ -1208,3 +1734,34 @@ enum ConnectionCardGallery {
     }
 }
 #endif
+
+/// The pane of a tab without a terminal (Files, Remote Desktop) while its card is up: `ConnectionCardView.sit` places the
+/// card in it or over the window, as `SessionTerminalHost` has it done.
+final class FilesCardBox: NSView {
+    let card: ConnectionCardView
+
+    init(card: ConnectionCardView) {
+        self.card = card
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        card.sit(in: self)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        card.sit(in: self)
+        guard let window, card.claimsKeyboard else { return }
+        card.claimsKeyboard = false
+        DispatchQueue.main.async { [card, weak window] in if let window, card.window === window, window.firstResponder === window { card.takeKeyboard() } }
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    /// A click beside the card is a click on the pane: the card is what takes keys there.
+    override func mouseDown(with event: NSEvent) { card.takeKeyboard() }
+}

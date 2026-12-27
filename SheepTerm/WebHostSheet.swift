@@ -78,16 +78,21 @@ struct WebHostSheet: View {
         return false
     }
 
+    private var nameRow: some View {
+        HStack(spacing: 8) {
+            if kindSwitch != nil { HostKindSwitch(kind: .web) }
+            TextField("Name", text: $name, prompt: Text(isEditing ? "" : String(localized: "optional")))
+        }
+        .formRow("Name")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text(title).font(.headline)
             if let kindSwitch { HostKindTabs(kind: kindSwitch, jump: jumpSwitch) }
             Form {
-                HStack(spacing: 8) {
-                    if kindSwitch != nil { HostKindSwitch(kind: .web) }
-                    TextField("Name", text: $name, prompt: Text(isEditing ? "" : String(localized: "optional")))
-                }
-                .formRow("Name")
+                // Adding: the address first, like New SSH Tab (6.2 (15)).
+                if isEditing { nameRow }
                 TextField("URL", text: $url, prompt: Text(verbatim: "https://10.0.0.1"))
                     .formRow("URL")
                     .help("http:// or https:// — https:// is added when there is no scheme")
@@ -96,9 +101,10 @@ struct WebHostSheet: View {
                         .font(.system(size: 10))
                         .foregroundStyle(Theme.destructive)
                 }
+                if !isEditing { nameRow }
                 FormPopup(selection: $credentialSelection,
                           items: [.option(String(localized: "None"), nil)] + credentialStore.credentials.map {
-                              .option("\($0.name) (\($0.username))", $0.id)
+                              .option($0.menuLabel, $0.id)
                           })
                 .formRow("Credential")
                 .help("Fill Login (the key in the tab's bar) types this login into the page — only on this host's own address, never submitted")
@@ -209,7 +215,7 @@ struct AddHostSheet: View {
         } else {
             // A fresh form per kind (`.id`): the telnet one starts on port 23.
             // SSH and Jump share one form (what is typed survives the switch).
-            QuickConnectSheet(kind: kind == .telnet ? .telnet : .ssh, addOnly: true, kindSwitch: $kind, jumpSwitch: $jump,
+            QuickConnectSheet(kind: kind, addOnly: true, kindSwitch: $kind, jumpSwitch: $jump,
                               initialGroup: groupName, prefill: sshPrefill?.kind == kind ? sshPrefill : nil,
                               initialJumpVia: kind == .ssh ? jumpVia : nil)
                 .id(kind)

@@ -264,7 +264,7 @@ nonisolated enum CommandHistory {
     /// shell has none — it is not a device.
     static func key(kind: ConnectionKind, savedID: UUID?, username: String, address: String, port: Int) -> String? {
         switch kind {
-        case .local, .web, .split, .unsupported:
+        case .local, .web, .rdp, .vnc, .split, .unsupported:
             return nil
         case .ssh, .serial, .telnet:
             if let savedID { return "host:" + savedID.uuidString }

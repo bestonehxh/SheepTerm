@@ -98,7 +98,7 @@ struct SerialCardProbe: NSViewRepresentable {
                 }
                 for sub in v.subviews { walk(sub) }
             }
-            if let content = window.contentView { walk(content) }
+            if let content = window.contentView { walk(content.superview ?? content) }       // a card over the window is beside the content
             var others = (window.childWindows ?? []).filter(\.isVisible)
             others += NSApp.windows.filter { $0.isVisible && $0 !== window && String(describing: type(of: $0)).contains("Popover") }
             for other in Set(others.map(ObjectIdentifier.init)).compactMap({ id in others.first { ObjectIdentifier($0) == id } }) {
@@ -274,7 +274,7 @@ struct SerialArrivalCardContent: View {
             Divider()
             Button(String(localized: "Other…")) { send(.openCustom(path: row.path)) }
         } label: {
-            Text(card.isList ? String(row.baud) : "\(String(row.baud)) baud")
+            Text(card.isList ? String(row.baud) : String(localized: "\(String(row.baud)) baud"))
                 .font(.system(size: card.isList ? 11.5 : 12, weight: .medium).monospacedDigit())
         }
         .menuStyle(.borderlessButton)

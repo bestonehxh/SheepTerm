@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import SwiftUI   // Array.move(fromOffsets:toOffset:)
 
 /// snippets.json — the saved commands behind the Snippets menu. Same rules
 /// as credentials.json: an unreadable file is preserved as `.corrupt-<stamp>`
@@ -94,9 +95,9 @@ final class SnippetStore: ObservableObject {
 
     func update(_ snippet: Snippet) {
         guard let index = snippets.firstIndex(where: { $0.id == snippet.id }) else { return }
-        suppressWritesAfterCorruptLoad = false
-        snippets[index] = SnippetCodec.normalised(snippet)
-        save()
+        var list = snippets
+        list[index] = SnippetCodec.normalised(snippet)
+        replace(list)
     }
 
     func remove(_ snippet: Snippet) {
@@ -105,13 +106,19 @@ final class SnippetStore: ObservableObject {
         save()
     }
 
-    /// Move one step up (`-1`) or down (`+1`) in the menu order.
-    func move(_ snippet: Snippet, by delta: Int) {
-        guard let index = snippets.firstIndex(where: { $0.id == snippet.id }) else { return }
-        let target = index + delta
-        guard target >= 0, target < snippets.count else { return }
+    /// Dragged in the list: the order is the menu's and the pickers'.
+    func move(fromOffsets from: IndexSet, toOffset to: Int) {
+        var list = snippets
+        list.move(fromOffsets: from, toOffset: to)
+        replace(list)
+    }
+
+    /// Writes only a list that is different: every write takes the copy in
+    /// `.bak`, which is the way back from the change before.
+    private func replace(_ list: [Snippet]) {
+        guard list != snippets else { return }
         suppressWritesAfterCorruptLoad = false
-        snippets.swapAt(index, target)
+        snippets = list
         save()
     }
 

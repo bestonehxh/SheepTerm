@@ -160,6 +160,11 @@ public struct VaultKeyFile: Codable, Equatable, Sendable {
     }
 
     public func unwrap(passphrase: String) throws -> SymmetricKey {
+        // The app's fields drop a pasted line's end since 6.2 (36); a passphrase set before that may have one.
+        do { return try unwrap(exactly: passphrase) } catch VaultCryptoError.wrongPassphrase { return try unwrap(exactly: passphrase + "\n") }
+    }
+
+    private func unwrap(exactly passphrase: String) throws -> SymmetricKey {
         guard format <= Self.currentFormat else { throw VaultCryptoError.unsupportedFormat(format) }
         guard kdf == "pbkdf2-sha256", (1...10_000_000).contains(iterations),
               salt.count >= 8 else { throw VaultCryptoError.damaged("key file parameters") }

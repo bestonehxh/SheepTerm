@@ -501,8 +501,12 @@ public final class Row {
     /// Text of the row: code 0 → " ", spacer cells skipped, combined cells use
     /// the side-table string. `trimRight` drops the trailing blank cells (and
     /// any trailing spaces they were printed as).
-    public func string(trimRight: Bool = true) -> String {
-        var end = cols
+    public func string(trimRight: Bool = true) -> String { string(trimRight: trimRight, upTo: cols) }
+
+    /// `limit`: a wrapped row's own length (`Buffer.wrappedTrimmedLength`), so
+    /// the gap before a wide character that wrapped is not read as a space.
+    func string(trimRight: Bool, upTo limit: Int) -> String {
+        var end = Swift.min(cols, limit)
         if trimRight { end = Swift.min(end, trimmedLength) }
         var out = String()
         out.reserveCapacity(end)

@@ -20,6 +20,10 @@ nonisolated enum ConnectionKind: String, Codable, Sendable {
     /// JSON value "split"; a build that predates it reads `.unsupported`,
     /// keeps the string — and, from 6.1 (14) on, the layout (`UnknownFields`).
     case split
+    /// A Windows desktop (or Linux with xrdp) and a VNC screen (macOS, Linux, KVM / IPMI): `DesktopTabController`.
+    /// JSON values "rdp" and "vnc"; a build that predates them reads `.unsupported` and keeps the string.
+    case rdp
+    case vnc
     /// A kind this build does not know: written by a newer SheepTerm (or the
     /// Windows port). Never written as itself — `Host` keeps the raw string
     /// (`unknownKind`) and writes it back, so a hosts.json that holds one is
@@ -42,6 +46,8 @@ nonisolated enum ConnectionKind: String, Codable, Sendable {
         case .local: return "ZSH"
         case .web: return "WEB"
         case .split: return "SPL"
+        case .rdp: return "RDP"
+        case .vnc: return "VNC"
         case .unsupported: return "?"
         }
     }
@@ -60,7 +66,8 @@ nonisolated struct SavedSplit: Codable, Hashable, Sendable {
     struct Pane: Codable, Hashable, Sendable {
         /// The saved host this pane was; nil = a local shell or a typed target.
         var hostID: UUID?
-        /// `ConnectionKind` raw value: "local", "ssh", "telnet" or "web".
+        /// `ConnectionKind` raw value: "local", "ssh", "telnet" or "web";
+        /// "rdp" and "vnc" are read, not written yet (`TabRestore.savedSplit`).
         var kind: String = ConnectionKind.local.rawValue
         var name: String = ""
         var address: String = ""
@@ -314,9 +321,9 @@ struct Host: Identifiable, Codable, Hashable {
     ///     a literal `.auto` is a value, not a hole, so it is kept —
     ///     recents.json has carried literal `auto` since 3.0.
     func completed(from saved: [Host], when completeness: HostCompleteness) -> Host {
-        guard completeness == .needsCompletion, kind == .ssh, credentialID == nil else { return self }
+        guard completeness == .needsCompletion, kind == .ssh || kind.isRemoteDesktop, credentialID == nil else { return self }
         guard let match = saved.first(where: {
-            $0.kind == .ssh && $0.address == address && $0.port == port
+            $0.kind == kind && $0.address == address && $0.port == port
                 && (username.isEmpty || $0.username.isEmpty || $0.username == username)
         }) else { return self }
         var filled = self
@@ -932,17 +939,22 @@ enum GroupTree {
     /// The path of `id` below `root` as typed ("Bldg 1/Floor 2"): "" for
     /// `root` itself, nil when `id` is not under it.
     static func relativePath(of id: UUID, below root: UUID, in groups: [HostGroup]) -> String? {
+        relativePath(of: id, below: root, in: Index(groups))
+    }
+
+    static func relativePath(of id: UUID, below root: UUID, in index: Index) -> String? {
         if id == root { return "" }
-        let chain = ancestors(of: id, in: groups)
+        let chain = index.ancestors(of: id)
         guard let top = chain.firstIndex(where: { $0.id == root }),
-              let at = positions(groups)[id] else { return nil }
-        return (chain[(top + 1)...].map(\.name) + [groups[at].name]).joined(separator: String(separator))
+              let at = index.positions[id] else { return nil }
+        return (chain[(top + 1)...].map(\.name) + [index.groups[at].name]).joined(separator: String(separator))
     }
 
     /// Every subgroup below `root` as a typed path, in tree order — what the
     /// Add Hosts Group column offers.
     static func relativePaths(below root: UUID, in groups: [HostGroup]) -> [String] {
-        subtreeIDs(of: root, in: groups).dropFirst().compactMap { relativePath(of: $0, below: root, in: groups) }
+        let index = Index(groups)
+        return subtreeIDs(of: root, in: groups).dropFirst().compactMap { relativePath(of: $0, below: root, in: index) }
     }
 
     /// Whether every group in `ids` may move under `parent` (nil = the top
@@ -972,10 +984,62 @@ enum GroupTree {
         positions(groups)[parent] != nil && depth(of: parent, in: groups) < userDepth
     }
 
-    /// A typed path as its names: split on `/`, each cleaned the way a group
-    /// name is, empty ones dropped ("Bldg 1//Floor 2 " → ["Bldg 1", "Floor 2"]).
+    /// A typed path as its names when nothing it names is saved: split on
+    /// `/`, each cleaned the way a group name is, empty ones dropped
+    /// ("Bldg 1//Floor 2 " → ["Bldg 1", "Floor 2"]).
     static func components(_ path: String) -> [String] {
-        path.split(separator: separator).map { HostStore.cleanGroupName(String($0)) }.filter { !$0.isEmpty }
+        var rest = pieces(path), names: [String] = []
+        while let step = nextStep(&rest, in: nil) { names.append(step.name) }
+        return names
+    }
+
+    /// A path between its separators, as written: what `nextStep` reads.
+    static func pieces(_ path: String) -> ArraySlice<Substring> {
+        path.split(separator: separator, omittingEmptySubsequences: false)[...]
+    }
+
+    /// One group's subgroups by the name they READ as (`HostStore.headingKey`).
+    struct Children {
+        private(set) var byKey: [String: UUID] = [:]
+        /// The most pieces one of the names is made of: 1 unless a name
+        /// holds the separator itself ("Rack 1/2").
+        private(set) var longest = 1
+
+        /// The FIRST of two names that read the same stays.
+        mutating func add(_ key: String, _ id: UUID) {
+            guard byKey[key] == nil else { return }
+            byKey[key] = id
+            longest = max(longest, key.reduce(1) { $1 == GroupTree.separator ? $0 + 1 : $0 })
+        }
+    }
+
+    /// Takes the next step of a path off `rest`: the subgroup in `children`
+    /// it names, or the name of one to make there. nil = the path is done.
+    ///
+    /// A subgroup's OWN name may hold the separator ("Rack 1/2", typed in Add
+    /// Subgroup… or Rename), and its path is offered as it reads — so a step
+    /// takes as many pieces as the longest saved name there is, and only a
+    /// step that names nothing saved ends at the first "/".
+    static func nextStep(_ rest: inout ArraySlice<Substring>, in children: Children?) -> (child: UUID?, name: String, key: String)? {
+        while let first = rest.first {
+            if let children {
+                for count in stride(from: min(children.longest, rest.count), through: 1, by: -1) {
+                    let written = rest.prefix(count).joined(separator: String(separator))
+                    // Two pieces are one name only while the name is whole:
+                    // capped, "<64 letters>/x" would read as "<64 letters>".
+                    if count > 1, ConfigurationHygiene.uncappedName(written).trimmingCharacters(in: .whitespacesAndNewlines).count
+                        > ConfigurationHygiene.maxNameLength { continue }
+                    let name = HostStore.cleanGroupName(written)
+                    guard let key = HostStore.headingKey(name), let child = children.byKey[key] else { continue }
+                    rest = rest.dropFirst(count)
+                    return (child, name, key)
+                }
+            }
+            rest = rest.dropFirst()
+            let name = HostStore.cleanGroupName(String(first))
+            if let key = HostStore.headingKey(name) { return (nil, name, key) }
+        }
+        return nil
     }
 
     // MARK: Repairing
@@ -1078,6 +1142,20 @@ enum GroupTree {
                            b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]))
     }
 
+    /// Each group's subgroups by the name they READ as (`HostStore.headingKey`):
+    /// of two siblings that read the same ("Floor 2" / "floor 2") the FIRST in
+    /// list order is the one a label step takes. `fileLabels` and the Add Hosts
+    /// preview (`AddHostsPreview.tree`) both look steps up here, so the preview
+    /// files a row where Add does (review 6.1 (61): the preview took the last).
+    static func childrenByKey(_ groups: [HostGroup]) -> [UUID: Children] {
+        var out: [UUID: Children] = [:]
+        for group in groups {
+            guard let parent = group.parentID, parent != group.id, let key = HostStore.headingKey(group.name) else { continue }
+            out[parent, default: Children()].add(key, group.id)
+        }
+        return out
+    }
+
     /// Turns the TRANSIT labels into subgroups, on every group that carries
     /// any (`HostGroup.sections`, `Host.section`): each label names a
     /// subgroup, every host with a label moves to the END of its subgroup in
@@ -1086,10 +1164,11 @@ enum GroupTree {
     /// section order is the new sibling order.
     ///
     /// A step of a label takes the child that READS the same
-    /// (`HostStore.headingKey`: case and spacing folded), then the group with
-    /// that step's stable id wherever it sits now (a migrated subgroup the
-    /// user has since moved), and only then makes one — appended, so it is the
-    /// last of its siblings. A step is only MADE down to level `makeUpTo`
+    /// (`HostStore.headingKey`: case and spacing folded), then — for an old
+    /// section only (`splitPaths: false`) — the group with that step's stable
+    /// id wherever it sits now (a migrated subgroup the user has since moved
+    /// or renamed), and only then makes one — appended, so it is the last of
+    /// its siblings. A step is only MADE down to level `makeUpTo`
     /// (`userDepth` for whatever the user brings in — a `.sheepterm`, Add
     /// Hosts, a Share Link; `labelDepth` for the load-time pass); an existing
     /// subgroup is still followed down to `maxDepth` (what exists is kept).
@@ -1102,21 +1181,6 @@ enum GroupTree {
     /// Linear: lookups go through maps kept up to date as groups are made. A
     /// hostile file with 20,000 declared sections runs this at LOAD, and a
     /// scan per label was quadratic in it.
-    /// Each group's subgroups by the name they READ as (`HostStore.headingKey`):
-    /// of two siblings that read the same ("Floor 2" / "floor 2") the FIRST in
-    /// list order is the one a label step takes. `fileLabels` and the Add Hosts
-    /// preview (`AddHostsPreview.tree`) both look steps up here, so the preview
-    /// files a row where Add does (review 6.1 (61): the preview took the last).
-    static func childrenByKey(_ groups: [HostGroup]) -> [UUID: [String: UUID]] {
-        var out: [UUID: [String: UUID]] = [:]
-        for group in groups {
-            guard let parent = group.parentID, parent != group.id, let key = HostStore.headingKey(group.name),
-                  out[parent]?[key] == nil else { continue }
-            out[parent, default: [:]][key] = group.id
-        }
-        return out
-    }
-
     @discardableResult
     static func fileLabels(_ groups: inout [HostGroup], splitPaths: Bool, makeUpTo limit: Int) -> Bool {
         let owners = groups.filter { group in
@@ -1140,23 +1204,29 @@ enum GroupTree {
             for (offset, node) in chain.reversed().enumerated() { depthOf[node] = base + offset + 1 }
             return depthOf[id] ?? 1
         }
-        func resolve(_ names: [String], below root: UUID) -> UUID {
+        func resolve(_ label: String, below root: UUID) -> UUID {
             var current = root
-            for name in names {
-                guard depth(current) < maxDepth else { break }
-                guard let key = HostStore.headingKey(name) else { continue }
-                if let child = childByKey[current]?[key] {
+            var rest = splitPaths ? pieces(label) : [Substring(label)][...]
+            while depth(current) < maxDepth, let step = nextStep(&rest, in: childByKey[current]) {
+                if let child = step.child {
                     current = child
                     continue
                 }
                 guard depth(current) < min(limit, maxDepth) else { break }
-                let id = subgroupID(parent: current, key: key)
-                if at[id] == nil {
-                    groups.append(HostGroup(id: id, name: name, hosts: [], parentID: current))
-                    at[id] = groups.count - 1
-                    childByKey[current, default: [:]][key] = id
-                    depthOf[id] = depth(current) + 1
+                var id = subgroupID(parent: current, key: step.key)
+                if at[id] != nil {
+                    // The group that got this id is no longer the child of
+                    // that name: renamed, or moved. An old section's label
+                    // still means it (`splitPaths: false`). A path someone
+                    // typed, or a file's, means the NAME it says — and the
+                    // preview showed a new subgroup (6.2 (31)).
+                    guard splitPaths else { current = id; continue }
+                    id = UUID()
                 }
+                groups.append(HostGroup(id: id, name: step.name, hosts: [], parentID: current))
+                at[id] = groups.count - 1
+                childByKey[current, default: Children()].add(step.key, id)
+                depthOf[id] = depth(current) + 1
                 current = id
             }
             return current
@@ -1168,9 +1238,7 @@ enum GroupTree {
             var target: [String: UUID] = [:]
             for label in labels {
                 guard let key = HostStore.headingKey(label), target[key] == nil else { continue }
-                let names = splitPaths ? components(label) : [HostStore.cleanGroupName(label)].filter { !$0.isEmpty }
-                guard !names.isEmpty else { continue }
-                target[key] = resolve(names, below: owner)
+                target[key] = resolve(label, below: owner)
             }
             var staying: [Host] = []
             var moving: [(to: UUID, host: Host)] = []
@@ -1243,7 +1311,7 @@ extension Host {
     /// `.local` has no port at all, so there is nothing to be out of range.
     var hasUsablePort: Bool {
         switch kind {
-        case .ssh, .telnet: return Host.sshPortRange.contains(port)
+        case .ssh, .telnet, .rdp, .vnc: return Host.sshPortRange.contains(port)
         case .serial: return Host.serialBaudRange.contains(port)
         case .local, .web, .split, .unsupported: return true
         }
@@ -1286,7 +1354,7 @@ enum ConfigurationHygiene {
         /// because "shortened" reads as "your row is still there, just
         /// shorter", and this one is a heading that is gone.
         var droppedHeadings = 0
-        /// `.ssh` hosts whose port was not a port.
+        /// SSH, Telnet, RDP and VNC hosts whose port was not a port.
         var narrowedPorts = 0
         /// `.serial` hosts whose baud rate was not a baud rate.
         var narrowedBauds = 0
@@ -1328,7 +1396,7 @@ enum ConfigurationHygiene {
                 lines.append("• " + String(localized: "\(cleanedFields) address(es) or username(s) had control characters removed."))
             }
             if narrowedPorts > 0 {
-                lines.append("• " + String(localized: "\(narrowedPorts) SSH host(s) had a port outside \(String(Host.sshPortRange.lowerBound))–\(String(Host.sshPortRange.upperBound)) and were set to \(String(Host.defaultSSHPort))."))
+                lines.append("• " + String(localized: "\(narrowedPorts) hosts had a port outside 1–65535 and were set to their usual port."))
             }
             if narrowedBauds > 0 {
                 lines.append("• " + String(localized: "\(narrowedBauds) serial host(s) had a baud rate SheepTerm cannot use and were set to \(String(Host.defaultSerialBaud))."))
@@ -1392,8 +1460,15 @@ enum ConfigurationHygiene {
     /// folded. Separate so a caller can ask whether the cap is what changed
     /// a name (see `sanitize(_ hosts:)`).
     static func uncappedName(_ text: String) -> String {
+        guard !isPlain(text) else { return text }
         let noControls = text.components(separatedBy: controlOnly).joined()
         return noControls.components(separatedBy: lineSeparators).joined(separator: " ")
+    }
+
+    /// Printable ASCII: nothing to strip, nothing to fold. Almost every text
+    /// is, and Add Hosts asks for each cell of 2,000 rows on every keystroke.
+    private static func isPlain(_ text: String) -> Bool {
+        text.utf8.allSatisfy { (0x20...0x7E).contains($0) }
     }
 
     /// `sanitizedName` then trimmed — the name a person SEES and the store
@@ -1406,9 +1481,37 @@ enum ConfigurationHygiene {
         sanitizedName(text).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// The most a PATH can use: every level the data holds, each with a whole
+    /// name. What stands behind that could not be filed anyway.
+    static let maxPathLength = GroupTree.maxDepth * (maxNameLength + 1)
+
+    /// `sanitizedName` for a label that is a PATH ("Bldg 1/Floor 2" — an Add
+    /// Hosts Subgroup cell, a `.sheepterm`'s label): the cap is each STEP's.
+    /// The path of a real subgroup three levels down easily passes 64, and
+    /// cut there as if it were one name it named a new subgroup beside the
+    /// one that was meant (6.2 (31)).
+    static func sanitizedPath(_ text: String) -> String {
+        let whole = uncappedName(text)
+        guard whole.count > maxNameLength else { return whole }
+        let steps = whole.split(separator: GroupTree.separator, omittingEmptySubsequences: false)
+        return String(steps.map { $0.count > maxNameLength ? String($0.prefix(maxNameLength)) : String($0) }
+            .joined(separator: String(GroupTree.separator)).prefix(maxPathLength))
+    }
+
+    static func cleanedPath(_ text: String) -> String {
+        sanitizedPath(text).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// A label's pass: a path's (`paths`), or one name's — a hosts.json from
+    /// before nested groups, whose one-level sections could hold a "/".
+    static func sanitizedLabel(_ text: String, paths: Bool) -> String {
+        paths ? sanitizedPath(text) : sanitizedName(text)
+    }
+
     /// `countSections: false` is for the GROUP pass, which counts headings
     /// itself — once per heading per group, see `sanitize(_:emptyGroupName:)`.
-    static func sanitize(_ hosts: inout [Host], countSections: Bool = true) -> Report {
+    /// `paths`: the sections are paths (Add Hosts, an import, a Share Link).
+    static func sanitize(_ hosts: inout [Host], countSections: Bool = true, paths: Bool = false) -> Report {
         var report = Report()
         for index in hosts.indices {
             var cleaned = sanitizedName(hosts[index].name)
@@ -1429,7 +1532,7 @@ enum ConfigurationHygiene {
             // host under something nobody named, where loose in its group is
             // the honest outcome.
             if let section = hosts[index].section {
-                let cleaned = sanitizedName(section)
+                let cleaned = sanitizedLabel(section, paths: paths)
                 let trimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
                 if trimmed.isEmpty {
                     // The label is GONE, and the host is loose. Counted as
@@ -1450,6 +1553,7 @@ enum ConfigurationHygiene {
             // where a newline is a different (wrong) value, not a long one.
             for keyPath in [\Host.address, \Host.username] {
                 let value = hosts[index][keyPath: keyPath]
+                guard !isPlain(value) else { continue }
                 let cleaned = value.components(separatedBy: controlOnly).joined()
                 if cleaned != value {
                     hosts[index][keyPath: keyPath] = cleaned
@@ -1480,8 +1584,8 @@ enum ConfigurationHygiene {
                 case .serial:
                     hosts[index].port = Host.defaultSerialBaud
                     report.narrowedBauds += 1
-                case .telnet:
-                    hosts[index].port = Host.defaultTelnetPort
+                case .telnet, .rdp, .vnc:
+                    hosts[index].port = hosts[index].kind.defaultPort
                     report.narrowedPorts += 1
                 default:
                     hosts[index].port = Host.defaultSSHPort
@@ -1492,7 +1596,7 @@ enum ConfigurationHygiene {
         return report
     }
 
-    static func sanitize(_ groups: inout [HostGroup], emptyGroupName: String) -> Report {
+    static func sanitize(_ groups: inout [HostGroup], emptyGroupName: String, paths: Bool = false) -> Report {
         var report = Report()
         for index in groups.indices {
             // `cleanGroupName`, not `sanitizedName`: a group name is trimmed
@@ -1526,11 +1630,11 @@ enum ConfigurationHygiene {
             // either pass touches them. A heading that was dirty on BOTH sides —
             // in the declared list and on a host's label — is one correction,
             // and the two passes below used to report it twice.
-            report = report + headingCorrections(in: groups[index])
-            report = report + sanitize(&groups[index].hosts, countSections: false)
+            report = report + headingCorrections(in: groups[index], paths: paths)
+            report = report + sanitize(&groups[index].hosts, countSections: false, paths: paths)
             // The group's own heading list, AFTER the hosts (their labels have
             // just been cleaned, and the list has to agree with them).
-            report = report + sanitizeHeadings(&groups[index], count: false)
+            report = report + sanitizeHeadings(&groups[index], count: false, paths: paths)
         }
         return report
     }
@@ -1548,11 +1652,11 @@ enum ConfigurationHygiene {
     /// that cleans to nothing is dropped; a host label that does so is
     /// dropped only if it read as a heading at all (a whitespace-only label
     /// never did); anything that changed on the strip is shortened.
-    static func headingCorrections(in group: HostGroup) -> Report {
+    static func headingCorrections(in group: HostGroup, paths: Bool = false) -> Report {
         var shortened = Set<String>()
         var dropped = Set<String>()
         func note(_ raw: String, countsWhenEmpty: Bool) {
-            let stripped = sanitizedName(raw)
+            let stripped = sanitizedLabel(raw, paths: paths)
             let rawKey = HostStore.headingKey(raw) ?? raw
             if HostStore.headingKey(stripped.trimmingCharacters(in: .whitespacesAndNewlines)) != nil {
                 if stripped != raw { shortened.insert(rawKey) }
@@ -1583,7 +1687,7 @@ enum ConfigurationHygiene {
     /// The last two are what make an old file — labels on hosts, no list at
     /// all — come out of a restore showing exactly the headings it shows
     /// today, in the same order. This is the only migration there is.
-    static func sanitizeHeadings(_ group: inout HostGroup, count: Bool = true) -> Report {
+    static func sanitizeHeadings(_ group: inout HostGroup, count: Bool = true, paths: Bool = false) -> Report {
         var report = Report()
         var list: [String] = []
         // Keyed, like every other pass over a heading list: this one runs on
@@ -1596,7 +1700,7 @@ enum ConfigurationHygiene {
             // characters removed" is not what happened to a name that only
             // had a space on the end, and reporting it made a tidy-up read as
             // a correction to the user's data.
-            let stripped = sanitizedName(name)
+            let stripped = sanitizedLabel(name, paths: paths)
             let cleaned = stripped.trimmingCharacters(in: .whitespacesAndNewlines)
             guard let key = HostStore.headingKey(cleaned) else {
                 // A heading that cleans to nothing is not a heading. Counted
@@ -1620,7 +1724,7 @@ enum ConfigurationHygiene {
             // the host's raw label then folded to a different key, and the
             // group grew a phantom empty heading: three rows where the user
             // made two.
-            let stripped = sanitizedName(raw)
+            let stripped = sanitizedLabel(raw, paths: paths)
             let cleaned = stripped.trimmingCharacters(in: .whitespacesAndNewlines)
             guard let key = HostStore.headingKey(cleaned) else {
                 // Nothing usable left: the host is loose, and the raw value
@@ -1746,6 +1850,8 @@ struct ReconnectBudget {
 /// Parses "admin@192.168.1.1", "admin@sw01:2222", "admin@2001:db8::1" or
 /// "user@[2001:db8::1]:2222" into an ad-hoc SSH target.
 enum ConnectParser {
+    /// Whether an address was written with a port: `host:22`, `[2001:db8::1]:22`, but not the end of a bare IPv6 address.
+    nonisolated static func typedPort(_ text: String) -> Bool { text.range(of: #"((^|@)[^:@]*|\]:?):[0-9]+$"#, options: .regularExpression) != nil }
     /// `requireHostShape` is the difference between the sidebar's connect box
     /// and a form's Host field. The box shares its text with the host SEARCH,
     /// so "core" must stay a search and not become a connect row — it demands
@@ -1763,9 +1869,11 @@ enum ConnectParser {
         // `isHexDigit` alone admits fullwidth Ａ–Ｆ／０–９, which made
         // "ＡＢ::１" a Connect row.
         guard address.allSatisfy({ ($0.isASCII && $0.isHexDigit) || $0 == ":" || $0 == "." }) else { return false }
+        // `10.0.0.1::5901` is an IPv4 address and a port, as VNC writes it.
+        if let dot = address.firstIndex(of: "."), address[dot...].contains(":") { return false }
         if parts.count == 2 {
             let zone = parts[1]
-            guard !zone.isEmpty, zone.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) else { return false }
+            guard !zone.isEmpty, zone.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == "." }) else { return false }
         }
         return true
     }
@@ -1778,6 +1886,9 @@ enum ConnectParser {
             return Host.web(name: "", url: text)
         }
         if let telnet = parseTelnet(text) { return telnet }
+        // `ssh://core-sw`: the scheme says it is a host, not a search.
+        if let ssh = externalLink(text) { return ssh }
+        if let desktop = DesktopPlan.parse(text) { return desktop }
         if let files = parseFilesURL(text) { return files }
         if let ping = parsePing(text) { return ping }
         return parse(text)
@@ -1793,16 +1904,31 @@ enum ConnectParser {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = trimmed.lowercased()
         if lower.hasPrefix("telnet://") { return parseTelnet(trimmed) }
-        guard lower.hasPrefix("ssh://") else { return nil }
-        var rest = String(trimmed.dropFirst("ssh://".count))
-        if let slash = rest.firstIndex(of: "/") { rest = String(rest[..<slash]) }
-        // `user;fingerprint=…@host`: parameters ride on the user part.
-        if let at = rest.lastIndex(of: "@"), let semi = rest[..<at].firstIndex(of: ";") {
-            rest = String(rest[..<semi]) + String(rest[at...])
-        }
-        guard let user = rest.removingPercentEncoding, var host = parse(user, requireHostShape: false) else { return nil }
+        guard lower.hasPrefix("ssh://"), var host = parse(trimmed, requireHostShape: false) else { return nil }
         host.name = host.address
         return host
+    }
+
+    /// A link typed or pasted where a host belongs, as the target inside it:
+    /// `ssh://admin@10.0.0.1:2222/` → `admin@10.0.0.1:2222` (path off,
+    /// escapes read). Text with no scheme comes back as it is; nil = a link
+    /// of another scheme, which is no host of this kind. Read whole, the
+    /// scheme became part of the user name: "ssh://admin" (6.2 (31)).
+    nonisolated static func target(_ text: String, scheme: String = "ssh") -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let end = trimmed.range(of: "://") else {
+            // `kvm:5901?VncPassword=p@ss`: a query is no user, and "ss" no host.
+            return WebAddress.queryStart(trimmed[...]) == nil ? trimmed : nil
+        }
+        guard trimmed[..<end.lowerBound].lowercased() == scheme else { return nil }
+        let link = trimmed[end.upperBound...]
+        var rest = String(link[..<WebAddress.authorityEnd(link, web: false, path: true)])
+        // `user:password;fingerprint=…@host`: the name alone. A password in
+        // a link is never kept — it would be shown and saved as the user.
+        if let at = rest.lastIndex(of: "@") {
+            rest = String(rest[..<at].prefix { $0 != ":" && $0 != ";" }) + String(rest[at...])
+        }
+        return rest.removingPercentEncoding ?? rest
     }
 
     /// `telnet://host[:port]`, or what everyone types at a CLI —
@@ -1812,8 +1938,8 @@ enum ConnectParser {
     static func parseTelnet(_ text: String) -> Host? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let target: String
-        if trimmed.lowercased().hasPrefix("telnet://") {
-            target = String(trimmed.dropFirst("telnet://".count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if trimmed.lowercased().hasPrefix("telnet://"), let inside = Self.target(trimmed, scheme: "telnet") {
+            target = inside
         } else {
             let words = trimmed.split(whereSeparator: { $0.isWhitespace })
             guard words.count == 2 || words.count == 3, words[0].lowercased() == "telnet" else { return nil }
@@ -1851,8 +1977,8 @@ enum ConnectParser {
         guard let schemeEnd = trimmed.range(of: "://") else { return nil }
         let scheme = trimmed[..<schemeEnd.lowerBound].lowercased()
         guard ["sftp", "scp", "ftp", "tftp"].contains(scheme) else { return nil }
-        var rest = String(trimmed[schemeEnd.upperBound...])
-        if let slash = rest.firstIndex(of: "/") { rest = String(rest[..<slash]) }
+        let link = trimmed[schemeEnd.upperBound...]
+        var rest = String(link[..<WebAddress.authorityEnd(link, web: false, path: true, folders: true)])
         // user:password@ — the password is never kept.
         if let at = rest.lastIndex(of: "@") {
             let userInfo = rest[..<at]
@@ -1862,6 +1988,7 @@ enum ConnectParser {
         // The scheme already says "a device": a one-label name (`switch-lab`)
         // is a host here, not a typo (review 6.0).
         guard var host = parse(rest, requireHostShape: false) else { return nil }
+        if let user = host.username.removingPercentEncoding { host.username = user }
         // An explicit port: `host:21` or `[v6]:21` (a bare IPv6 has several colons).
         let explicitPort = rest.range(of: #"(^[^:]*|\])(:[0-9]+)$"#, options: .regularExpression) != nil
         if !explicitPort {
@@ -1872,8 +1999,9 @@ enum ConnectParser {
         return host
     }
 
-    static func parse(_ text: String, requireHostShape: Bool = true) -> Host? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    static func parse(_ text: String, requireHostShape: Bool = true, lowestPort: Int = 1) -> Host? {
+        // An `ssh://…` link is the target inside it; no other link is one.
+        guard let trimmed = target(text) else { return nil }
         // No whitespace may survive anywhere in the target — a pasted
         // newline/tab/inner space would otherwise reach the SSH layer raw.
         guard !trimmed.isEmpty, !trimmed.contains(where: { $0.isWhitespace }) else { return nil }
@@ -1897,8 +2025,11 @@ enum ConnectParser {
             // part of the address.
             let after = rest.index(after: close)
             if after < rest.endIndex {
-                guard rest[after] == ":",
-                      let parsed = Int(rest[rest.index(after: after)...]) else { return nil }
+                var digits = rest[rest.index(after: after)...]
+                // `[host]::80`, VNC only (`lowestPort` 0): port 80 itself, where `host:80` is display 80. Never 0.
+                let literal = lowestPort == 0 && digits.first == ":"
+                if literal { digits = digits.dropFirst() }
+                guard rest[after] == ":", digits.allSatisfy(\.isNumber), let parsed = Int(digits), !literal || parsed > 0 else { return nil }
                 port = parsed
             }
             rest = String(rest[rest.index(after: rest.startIndex)..<close])
@@ -1925,9 +2056,10 @@ enum ConnectParser {
 
         // the SSH connect needs a TCP port — reject values it can't
         // represent here instead of trapping at connect time.
-        guard (1...65535).contains(port) else { return nil }
+        guard (lowestPort...65535).contains(port) else { return nil }
 
-        guard !rest.isEmpty else { return nil }
+        // "10.0.0.1/24" is a network: no host name holds a "/".
+        guard !rest.isEmpty, !rest.contains(where: { $0 == "/" || $0 == "?" || $0 == "#" }) else { return nil }
         // Require either user@ or something host-shaped, so plain-name
         // searches don't turn into connect rows.
         if requireHostShape {
@@ -2070,7 +2202,9 @@ enum JumpTarget: Equatable {
     /// username is allowed (the worker asks for one).
     static func parse(_ spec: String) -> Host? {
         let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.hasSuffix("@") else { return nil }
+        // The TEXT is what is saved, and an older build (Sync) would read an
+        // `ssh://…` in it as part of the user name: no link here.
+        guard !trimmed.isEmpty, !trimmed.hasSuffix("@"), !trimmed.contains("://") else { return nil }
         guard let parsed = ConnectParser.parse(trimmed, requireHostShape: false) else { return nil }
         // The host half must be a host: `a@b@c` is a UPN user, but a "[" or
         // "]" left in the address is a mistyped IPv6 literal.
@@ -2203,7 +2337,7 @@ nonisolated enum HostType: String, CaseIterable, Identifiable, Sendable {
     /// SSH and its labels first, then the ＋ menu's order (Serial, Jump,
     /// Telnet, Web — the user, 6.0 (56): Telnet under Jump): every list of
     /// types reads the same.
-    case ssh, server, docker, cloud, serial, jump, telnet, web
+    case ssh, server, docker, cloud, serial, jump, telnet, web, rdp, vnc
 
     var id: String { rawValue }
 
@@ -2217,6 +2351,8 @@ nonisolated enum HostType: String, CaseIterable, Identifiable, Sendable {
         case .telnet: return "TEL"
         case .serial: return "CON"
         case .web: return "WEB"
+        case .rdp: return "RDP"
+        case .vnc: return "VNC"
         }
     }
 
@@ -2226,6 +2362,8 @@ nonisolated enum HostType: String, CaseIterable, Identifiable, Sendable {
         case .telnet: return .telnet
         case .serial: return .serial
         case .web: return .web
+        case .rdp: return .rdp
+        case .vnc: return .vnc
         }
     }
 
@@ -2252,6 +2390,8 @@ nonisolated enum HostType: String, CaseIterable, Identifiable, Sendable {
         case .telnet: self = .telnet
         case .serial: self = .serial
         case .web: self = .web
+        case .rdp: self = .rdp
+        case .vnc: self = .vnc
         case .local, .split, .unsupported: return nil
         }
     }
@@ -2268,6 +2408,8 @@ nonisolated enum HostType: String, CaseIterable, Identifiable, Sendable {
         case "tel", "telnet": self = .telnet
         case "con", "ser", "serial", "console": self = .serial
         case "web", "http", "https": self = .web
+        case "rdp", "remote desktop": self = .rdp
+        case "vnc", "screen sharing": self = .vnc
         default: return nil
         }
     }
@@ -2523,7 +2665,7 @@ enum BulkHostParser {
     /// reports on the RAW forms of the rows that are left.
     static func hygieneReport(forRows raw: [Host], landingIn existing: [Host]) -> ConfigurationHygiene.Report {
         var cleaned = raw
-        _ = ConfigurationHygiene.sanitize(&cleaned)
+        _ = ConfigurationHygiene.sanitize(&cleaned, paths: true)
         let taken = Set(existing.map(\.connectionKey))
         var seen = Set<String>()
         var landing: [Host] = []
@@ -2532,7 +2674,7 @@ enum BulkHostParser {
             guard !taken.contains(key), seen.insert(key).inserted else { continue }
             landing.append(raw[index])
         }
-        return ConfigurationHygiene.sanitize(&landing)
+        return ConfigurationHygiene.sanitize(&landing, paths: true)
     }
 
     /// A file's bytes as text, for Import CSV… and a dropped file.
@@ -2562,7 +2704,7 @@ enum BulkHostParser {
         return String(data: data, encoding: .isoLatin1)
     }
 
-    /// What the Add Hosts **Section cell** should do with a value that has
+    /// What the Add Hosts **Subgroup cell** should do with a value that has
     /// just been typed or pasted into it.
     ///
     /// `.spread` — it carries a separator, so it is a BLOCK and belongs to the
@@ -2573,13 +2715,15 @@ enum BulkHostParser {
     /// heading. Every value the spread LANDS is capped by
     /// `AddHostsSheet.write(_:into:column:)`, which is the right place for it.
     ///
-    /// `.cap(cleaned)` — one long value: shortened in place so the cell cannot
-    /// show one spelling and file another (that mismatch is what made phantom
-    /// headings). Through `ConfigurationHygiene.sanitizedName`, which strips
-    /// control characters and THEN caps — `prefix(64)` on the raw string capped
-    /// first and stripped afterwards, so a >64-character heading with a
-    /// control character in it left 63 characters in the cell against the
-    /// store's 64: two `headingKey`s, two sidebar rows, one heading.
+    /// `.cap(cleaned)` — a STEP longer than a name may be: shortened in place
+    /// so the cell cannot show one spelling and file another (that mismatch is
+    /// what made phantom headings). Through `ConfigurationHygiene.sanitizedPath`,
+    /// which strips control characters and THEN caps — `prefix(64)` on the raw
+    /// string capped first and stripped afterwards, so a >64-character name
+    /// with a control character in it left 63 characters in the cell against
+    /// the store's 64: two `headingKey`s, two sidebar rows, one heading. Each
+    /// step has the cap to itself: a path of 67 characters whose steps are all
+    /// short is somebody's rack, and stays whole.
     ///
     /// `.keep` — nothing to do. Note the scope: a value **at or under** the
     /// cap that carries a control character is kept AS TYPED, and the store's
@@ -2598,11 +2742,14 @@ enum BulkHostParser {
 
     static func sectionCellEdit(_ typed: String) -> SectionCellEdit {
         if carriesBlockSeparators(typed) { return .spread }
-        guard typed.count > ConfigurationHygiene.maxNameLength else { return .keep }
+        guard typed.count > ConfigurationHygiene.maxNameLength,
+              typed.count > ConfigurationHygiene.maxPathLength
+                || typed.split(separator: GroupTree.separator).contains(where: { $0.count > ConfigurationHygiene.maxNameLength })
+        else { return .keep }
         // Trimmed after the cap, so the cell holds EXACTLY what the store
         // would keep: the cap can land on a space, and a cell ending in one
         // is a spelling the store trims away.
-        return .cap(ConfigurationHygiene.cleanedName(typed))
+        return .cap(ConfigurationHygiene.cleanedPath(typed))
     }
 
     /// The pasted text as ONE value, when that is all it is — or nil when it
@@ -2639,6 +2786,8 @@ enum BulkHostParser {
             // a header-shaped line (even a lone one, below) goes to the block,
             // which accepts or refuses it exactly as Import does. The tab test is on the RAW line: an edge tab is a cell
             // boundary here too ("\tcore-sw-01" is two cells, as on import).
+            // A record over two lines (a quoted cell of a CSV) is a block.
+            guard quotedLines(text, comments: true) == nil else { return nil }
             let lines = importLines(text.split(whereSeparator: \.isNewline).map(String.init))
             guard lines.count == 1, !lines[0].contains("\t") else { return nil }
             let value = lines[0].trimmingCharacters(in: .whitespaces)
@@ -2684,9 +2833,11 @@ enum BulkHostParser {
         "type": .type, "kind": .type,
     ]
 
-    /// What the alert offers when a header is refused.
-    static let acceptedHeadingSummary =
-        "Name, Host / IP, Credential, Group, Type (any order; Host, IP or Address also mean Host / IP; Section or Subgroup also means Group; Type is SSH, Server, Docker, Cloud, Jump, Telnet or Web — a console stays in Recent)"
+    /// What the alert offers when a header is refused. The column names are
+    /// the ones a header must use, in every language.
+    static var acceptedHeadingSummary: String {
+        String(localized: "Name, Host / IP, Credential, Group, Type (any order; Host, IP or Address also mean Host / IP; Section or Subgroup also means Group; Type is SSH, Server, Docker, Cloud, Jump, Telnet, Web, RDP or VNC — a console stays in Recent)")
+    }
 
     /// Is this row a HEADER at all? A data row always carries a TARGET, so a
     /// first line with no address anywhere in it is a header — right or
@@ -2772,7 +2923,8 @@ enum BulkHostParser {
         // — so Section and Credential values stay aligned with the hosts
         // already in the grid. An import and the sheet-level paste still skip
         // both (below).
-        var lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        let wrapped = quotedLines(text, comments: !preservingEmptyRows)
+        var lines = wrapped ?? text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
             .map(String.init)
         if text.last?.isNewline == true { lines.removeLast() }
         if !preservingEmptyRows {
@@ -2796,19 +2948,14 @@ enum BulkHostParser {
         //   a names file was refused, "Floor 2" landed in Host / IP;
         // - otherwise a comma means CSV, and then whitespace per line.
         let trimmedLines = lines.map { $0.trimmingCharacters(in: .whitespaces) }
-        let innerTab = trimmedLines.contains { $0.contains("\t") }
-        let everyLineTabbed = lines.allSatisfy { line in
-            line.trimmingCharacters(in: .whitespaces).isEmpty || line.contains("\t")
-        }
-        let edgeTab = lines.contains { $0.contains("\t") }
         let comma = trimmedLines.contains { $0.contains(",") }
         let nonBlank = trimmedLines.filter { !$0.isEmpty }.count
 
         let fields: [[String]]
-        if innerTab || (edgeTab && everyLineTabbed) {
+        if wrapped == nil, isTabSeparated(lines) {
             // UNtrimmed: a leading tab is an empty first cell.
             fields = lines.map { split($0, separator: "\t", quoted: false) }
-        } else if preservingEmptyRows, nonBlank == 1 {
+        } else if preservingEmptyRows, nonBlank == 1, wrapped == nil {
             // An in-cell paste of ONE value between blank rows: the blank rows
             // keep their coordinates (Excel), and the value lands WHOLE. It
             // used to take the comma branch, because the blank line counted
@@ -2838,7 +2985,9 @@ enum BulkHostParser {
             // decision either cut "Floor 3" in half or left the real rows
             // unsplit.
             fields = trimmedLines.map { line in
-                isNameTargetLine(line) ? line.split(whereSeparator: \.isWhitespace).map(String.init) : [line]
+                isNameTargetLine(line) ? line.split(whereSeparator: \.isWhitespace).map(String.init)
+                    // `"10.0.0.1"`: a CSV file of one column, every cell in quotes.
+                    : preservingEmptyRows ? [line] : split(line, separator: ",", quoted: true)
             }
         }
 
@@ -2883,6 +3032,109 @@ enum BulkHostParser {
         }
         return Block(rows: rows, columns: columns, header: header,
                      rejectedHeader: nil, firstRowMayBeHeader: mayBeHeader)
+    }
+
+    /// The delimiter's first question (`block(from:)`): a tab inside a line,
+    /// or one at the edge of every line that is not blank.
+    private static func isTabSeparated(_ lines: [String]) -> Bool {
+        if lines.contains(where: { $0.trimmingCharacters(in: .whitespaces).contains("\t") }) { return true }
+        return lines.contains { $0.contains("\t") } && lines.allSatisfy { line in
+            line.trimmingCharacters(in: .whitespaces).isEmpty || line.contains("\t")
+        }
+    }
+
+    /// The lines of comma-separated text in which a quoted cell holds a line
+    /// break ("Core\nfloor 3",10.0.0.1): the break belongs to the cell and is
+    /// a space there. A quote opens a cell only at the cell's start, `""` is a
+    /// quote. nil = no such cell, or a quote that is never closed: then the
+    /// text is read line by line, so one stray quote cannot swallow the rest
+    /// of a list. Tab-separated text is never touched. `comments`: a line that
+    /// starts with "#" is a note, whatever quotes it has.
+    static func quotedLines(_ text: String, comments: Bool) -> [String]? {
+        guard text.contains("\""), text.contains(","), text.contains(where: \.isNewline) else { return nil }
+        let plain = text.split(whereSeparator: \.isNewline).map(String.init)
+        guard !isTabSeparated(comments ? importLines(plain) : plain) else { return nil }
+        var lines: [String] = [], line = ""
+        var inQuotes = false, atCellStart = true, note = false, joined = false
+        // Cells per row, and the rows with a cell of line breaks only at its start.
+        var widths = [1], doubtful: Set<Int> = []
+        // The open cell has a line break in it; one that had, just closed.
+        var broken = false, closed = false
+        // What is in the open cell, its line breaks too.
+        var cell = ""
+        var rest = text.makeIterator()
+        var next = rest.next()
+        while let character = next {
+            next = rest.next()
+            // `"a,1` … `b,19" rack`: a quote with more text after it closed
+            // no cell, so the first one was a stray.
+            if closed, !character.isWhitespace || character.isNewline {
+                guard character == "," || character.isNewline else { return nil }
+                closed = false
+            }
+            if character.isNewline {
+                if inQuotes {
+                    cell.append("\n")
+                    line.append(" ")
+                    joined = true
+                    broken = true
+                } else {
+                    lines.append(line)
+                    widths.append(1)
+                    line = ""
+                    atCellStart = true
+                    note = false
+                }
+                continue
+            }
+            if inQuotes {
+                if character == "\"", next == "\"" {
+                    line.append("\"\"")
+                    cell.append("\"")
+                    next = rest.next()
+                    continue
+                }
+                if character == "\"" {
+                    inQuotes = false
+                    // `sw2,",10.0.0.2` over `sw3,",10.0.0.3` or `sw3,10.0.0.3,Rack 19"`: a
+                    // ditto mark, no cell. A cell of its own may start with a line break.
+                    if broken, let first = cell.first(where: { $0 != " " }), first == "," || first == "\n" {
+                        if cell.contains(",") { return nil }
+                        doubtful.insert(lines.count)
+                    }
+                    closed = broken
+                } else {
+                    cell.append(character)
+                }
+            } else if !note {
+                if character == "," {
+                    atCellStart = true
+                    widths[lines.count] += 1
+                } else if atCellStart, !character.isWhitespace {
+                    inQuotes = character == "\""
+                    broken = false
+                    cell = ""
+                    note = comments && character == "#" && line.allSatisfy(\.isWhitespace)
+                    atCellStart = false
+                }
+            }
+            line.append(character)
+        }
+        guard joined, !inQuotes else { return nil }
+        // A ditto mark ending one row and one starting the next: read as a
+        // cell they make a row wider than any other.
+        if let usual = widths.indices.filter({ !doubtful.contains($0) }).map({ widths[$0] }).max(),
+           doubtful.contains(where: { widths[$0] > usual }) { return nil }
+        lines.append(line)
+        return lines
+    }
+
+    /// `text` with a quoted cell's line breaks out: what `HostListCodec.detect`
+    /// is asked about, so a note in a cell ("Host x\nUser y") does not make a
+    /// CSV an ssh config.
+    static func unbroken(_ text: String) -> String {
+        let bare = text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
+        return quotedLines(bare, comments: true)?.joined(separator: "\n") ?? text
     }
 
     /// What an in-cell spread does to the grid, worked out before it writes.
@@ -2932,6 +3184,9 @@ enum BulkHostParser {
             // Judged by what `write` will actually STORE: a Section value of
             // nothing but control characters lands empty, and is not "filled".
             let stored = storedCellValue(cell.value, column: cell.column)
+            // A Type value that names no type — a blank one too — leaves the
+            // row's type as it is: nothing filled, nothing cleared.
+            if cell.column == .type, stored.isEmpty || HostType(word: stored) == nil { continue }
             if stored.isEmpty {
                 guard target < rowCount else { continue }
                 if !before(target, cell.column).isEmpty { cleared += 1 }
@@ -2946,9 +3201,9 @@ enum BulkHostParser {
     }
 
     /// The value `AddHostsSheet.write(_:into:column:)` stores for a cell:
-    /// separators folded to a space and trimmed, and — for Section — the
-    /// store's name pass on top. One function, so the grid and the status line
-    /// agree about what "empty" means.
+    /// separators folded to a space and trimmed, and — for Subgroup — the
+    /// store's pass for a path on top. One function, so the grid and the
+    /// status line agree about what "empty" means.
     ///
     /// The separators are everything `carriesBlockSeparators` calls one, as a
     /// CharacterSet — `.newlines` rather than "\r\n" by hand, so the line
@@ -2961,7 +3216,7 @@ enum BulkHostParser {
             .components(separatedBy: CharacterSet.newlines.union(CharacterSet(charactersIn: "\t")))
             .joined(separator: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return column == .section ? ConfigurationHygiene.cleanedName(trimmed) : trimmed
+        return column == .section ? ConfigurationHygiene.cleanedPath(trimmed) : trimmed
     }
 
     /// A "#" line that is a HEADER, not a comment: a sheet whose first column
@@ -3042,20 +3297,32 @@ enum BulkHostParser {
     private static func split(_ line: String, separator: Character, quoted: Bool) -> [String] {
         var out: [String] = []
         var field = ""
+        // `line[index...]` starts with a quoted cell: closed before a comma
+        // or the line's end. Any other quote (19" rack, a ditto mark) is text.
+        func opens(_ index: String.Index) -> Bool {
+            line[index...].range(of: "^\"([^\"]|\"\")*\"\\s*(,|$)", options: .regularExpression) != nil
+        }
         var inQuotes = false
-        var iterator = line.makeIterator()
-        var pending: Character? = iterator.next()
-        while let character = pending {
-            pending = iterator.next()
+        var index = line.startIndex
+        while index < line.endIndex {
+            let character = line[index]
+            let start = index
+            index = line.index(after: index)
             if quoted, character == "\"" {
-                // "" inside a quoted field is one literal quote (RFC 4180).
-                if inQuotes, pending == "\"" {
-                    field.append("\"")
-                    pending = iterator.next()
-                } else {
-                    inQuotes.toggle()
+                if inQuotes {
+                    // "" inside a quoted field is one literal quote (RFC 4180).
+                    if index < line.endIndex, line[index] == "\"" {
+                        field.append("\"")
+                        index = line.index(after: index)
+                    } else {
+                        inQuotes = false
+                    }
+                    continue
                 }
-                continue
+                if field.allSatisfy(\.isWhitespace), opens(start) {
+                    inQuotes = true
+                    continue
+                }
             }
             if character == separator, !inQuotes {
                 out.append(field)
@@ -3165,10 +3432,15 @@ enum BulkHostParser {
             // A cell holds a NAME or a short label: at most two words, and
             // within the name cap. Three words was too generous — "Call the
             // vendor" and "Order the SFP" are a to-do list, not a column —
-            // while "Floor 1" is exactly the Section column this accepts.
+            // while "Floor 1" is exactly the Subgroup column this accepts.
+            // A PATH is one such label per step ("Bangkok HQ/Bldg 1/Floor 2"),
+            // each with the cap to itself, as the cell reads it (6.2 (31)).
             let cellLike = values.filter { value in
-                value.count <= ConfigurationHygiene.maxNameLength
-                    && value.split(whereSeparator: \.isWhitespace).count <= 2
+                value.count <= ConfigurationHygiene.maxPathLength
+                    && value.split(separator: GroupTree.separator).allSatisfy { step in
+                        step.count <= ConfigurationHygiene.maxNameLength
+                            && step.split(whereSeparator: \.isWhitespace).count <= 2
+                    }
             }.count
             if cellLike * 2 >= values.count { return true }
             // …or a column of single words, whatever their length.
@@ -3204,7 +3476,8 @@ enum BulkHostParser {
     static func looksLikeAddress(_ s: String) -> Bool {
         let text = s.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !text.contains(where: { $0.isWhitespace }) else { return false }
-        if WebAddress.hasWebScheme(text) { return true }
+        // https://…, ssh://…, telnet://core:5000: a link is a target.
+        if text.contains("://") { return true }
         // A user@ can only be a login target.
         if text.contains("@") { return true }
         if text.hasPrefix("["), text.contains("]") { return true }
@@ -3228,6 +3501,20 @@ enum BulkHostParser {
         return false
     }
 
+    /// Row `index` of a grid of equal rows is whole inside what is scrolled in.
+    static func rowIsSeen(_ index: Int, height: CGFloat, in range: ClosedRange<CGFloat>) -> Bool {
+        CGFloat(index) * height >= range.lowerBound - 1 && CGFloat(index + 1) * height <= range.upperBound + 1
+    }
+
+    /// The cell Tab goes on to (`back`: ⇧Tab). Past the grid's end it goes
+    /// round the WHOLE grid, or (`wraps` off) nil: the window's next field.
+    static func tabStop(row: Int, column: Int, rows: Int, columns: Int, back: Bool, wraps: Bool) -> (row: Int, column: Int)? {
+        let count = rows * columns, next = row * columns + column + (back ? -1 : 1)
+        guard count > 0, wraps || (0..<count).contains(next) else { return nil }
+        let at = (next + count) % count
+        return (at / columns, at % columns)
+    }
+
     /// Which column a paste of exactly one field per line belongs in. Most
     /// wins: one stray label in a list of 40 addresses is a typo in the
     /// sheet, not a change of meaning.
@@ -3249,22 +3536,68 @@ enum BulkHostParser {
     /// only the id travels.
     static func resolveCredential(_ text: String,
                                   in credentials: [(id: UUID, name: String, username: String)]) -> UUID? {
-        let wanted = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !wanted.isEmpty else { return nil }
-        // The CLEANED name, like the pick branch below: a legacy credential
-        // named "core⟨U+2028⟩lab" or "core\tlab" resolved when PICKED (the
-        // pick writes the cleaned name) but not when the same text was typed,
-        // imported or block-pasted — the host then saved as username
-        // "core lab" with no credential. First in array order wins when a
-        // clean name and a legacy one clean to the same text.
-        if let match = credentials.first(where: {
-            ConfigurationHygiene.cleanedName($0.name).caseInsensitiveCompare(wanted) == .orderedSame
-        }) {
-            return match.id
+        CredentialLookup(credentials).id(for: text)
+    }
+
+    /// The saved credentials, read once for a whole grid: each row went
+    /// through every credential and cleaned every name again, so 2,000 rows
+    /// and 200 credentials cost half a second on each keystroke (6.2 (31)).
+    struct CredentialLookup {
+        /// First in list order wins, any letter case. Plain ASCII text goes by
+        /// key; a text outside it can still read the same ("é" in one or two
+        /// scalars, the Kelvin sign), so those are compared one by one.
+        private struct Texts {
+            private var plain: [String: Int] = [:]
+            private var others: [(at: Int, text: String)] = []
+            private let all: [String]
+
+            init(_ texts: [String]) {
+                all = texts
+                for (at, text) in texts.enumerated() {
+                    if text.utf8.allSatisfy({ $0 < 0x80 }) {
+                        let key = text.lowercased()
+                        if plain[key] == nil { plain[key] = at }
+                    } else {
+                        others.append((at, text))
+                    }
+                }
+            }
+
+            func first(_ wanted: String) -> Int? {
+                guard wanted.utf8.allSatisfy({ $0 < 0x80 }) else {
+                    return all.firstIndex { $0.caseInsensitiveCompare(wanted) == .orderedSame }
+                }
+                let key = plain[wanted.lowercased()]
+                let other = others.first { $0.text.caseInsensitiveCompare(wanted) == .orderedSame }?.at
+                return [key, other].compactMap { $0 }.min()
+            }
         }
-        // Usernames are LOGINS and are never cleaned: a username that differs
-        // by a character is a different login.
-        return credentials.first { $0.username.caseInsensitiveCompare(wanted) == .orderedSame }?.id
+
+        private let ids: [UUID]
+        /// The CLEANED names: a legacy credential named "core⟨U+2028⟩lab" or
+        /// "core\tlab" resolved when PICKED (the pick writes the cleaned name)
+        /// but not when the same text was typed, imported or block-pasted —
+        /// the host then saved as username "core lab" with no credential.
+        private let names: [String]
+        private let byName: Texts
+        /// Usernames are LOGINS and are never cleaned: a username that differs
+        /// by a character is a different login.
+        private let byUsername: Texts
+
+        init(_ credentials: [(id: UUID, name: String, username: String)]) {
+            ids = credentials.map(\.id)
+            names = credentials.map { ConfigurationHygiene.cleanedName($0.name) }
+            byName = Texts(names)
+            byUsername = Texts(credentials.map(\.username))
+        }
+
+        /// `BulkHostParser.resolveCredential(_:picked:in:)`, which says why.
+        func id(for text: String, picked: UUID? = nil) -> UUID? {
+            let wanted = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !wanted.isEmpty else { return nil }
+            if let picked, let at = ids.firstIndex(of: picked), names[at] == wanted { return picked }
+            return (byName.first(wanted) ?? byUsername.first(wanted)).map { ids[$0] }
+        }
     }
 
     /// The credential a row's Credential cell names, when the row may also
@@ -3290,16 +3623,10 @@ enum BulkHostParser {
     ///   username and NEVER the Default (the user's decision).
     static func resolveCredential(_ text: String, picked: UUID?,
                                   in credentials: [(id: UUID, name: String, username: String)]) -> UUID? {
-        let wanted = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !wanted.isEmpty else { return nil }
-        // The CLEANED name: the pick writes the cleaned form into the cell,
-        // so a name from an old credentials.json that still carries a tab or
-        // a newline is compared as the cell shows it.
-        if let picked, let match = credentials.first(where: { $0.id == picked }),
-           ConfigurationHygiene.cleanedName(match.name) == wanted {
-            return picked
-        }
-        return resolveCredential(wanted, in: credentials)
+        // The pick is compared with the CLEANED name: that is what the pick
+        // writes into the cell, also for a name from an old credentials.json
+        // that still carries a tab or a newline.
+        CredentialLookup(credentials).id(for: text, picked: picked)
     }
 
     /// The Credential menu's entries, one per credential, BY ID, labelled
@@ -3312,7 +3639,7 @@ enum BulkHostParser {
     ) -> [(id: UUID, label: String)] {
         var seen: [String: Int] = [:]
         return credentials.map { credential in
-            let base = "\(credential.name) (\(credential.username))"
+            let base = Credential.menuLabel(name: credential.name, username: credential.username)
             let count = (seen[base] ?? 0) + 1
             seen[base] = count
             return (credential.id, count == 1 ? base : "\(base) — \(count)")
@@ -3353,13 +3680,42 @@ enum BulkHostParser {
         return defaultCredential
     }
 
-    /// The `user@` a Host / IP cell carries, or "" — the same split
-    /// `makeHost` performs, so the sheet can ask the question before it
-    /// builds anything.
-    static func addressUser(_ address: String) -> String {
-        let raw = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard raw.contains("@") else { return "" }
-        return ConnectParser.parse(raw, requireHostShape: false)?.username ?? ""
+    /// The `user@` a Host / IP cell carries, or "" — asked of `makeHost`
+    /// itself, so it is the login that row would be saved with when nothing
+    /// else names one. A split of its own missed the web rows: `https://
+    /// netops@10.0.0.1:8443/` read as nobody, and the Default credential
+    /// took the host over (6.2 (31)).
+    static func addressUser(_ address: String, type: HostType = .ssh) -> String {
+        guard address.contains("@") else { return "" }
+        return makeHost(name: "", address: address, credentialID: nil, credentialUsername: nil,
+                        pastedUsername: "", type: type)?.username ?? ""
+    }
+
+    /// An address and nothing else: IPv4, or IPv6, with or without a port.
+    static func isPlainIP(_ text: String) -> Bool {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.contains("@"), !value.contains("/"),
+              let address = ConnectParser.parse(value, requireHostShape: false)?.address else { return false }
+        if address.contains(":") { return ConnectParser.looksLikeIPv6(address) }
+        let parts = address.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count == 4 && parts.allSatisfy { part in
+            (1...3).contains(part.count) && part.allSatisfy { $0.isASCII && $0.isNumber } && Int(part)! <= 255
+        }
+    }
+
+    /// Where a block pasted with the cursor in `column` starts: there — but a
+    /// column of plain addresses dropped on Name goes to Host / IP while the
+    /// rows it covers have none (`addresses`: the ones the grid holds from the
+    /// anchor down). The sheet opens with the cursor in the first Name cell,
+    /// so that is where a copied list of addresses lands; filed as names, not
+    /// one of those rows could be added (6.2 (31)).
+    static func landing(_ block: Block, on column: Column, addresses: [String]) -> Column {
+        guard column == .name, block.columns == nil, block.rows.allSatisfy({ $0.count <= 1 }) else { return column }
+        let values = block.rows.compactMap(\.first).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !values.isEmpty, values.allSatisfy(isPlainIP),
+              addresses.prefix(block.rows.count).allSatisfy({ $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+        else { return column }
+        return .address
     }
 
     /// The same batch with its own headings snapped together: each host's
@@ -3470,12 +3826,12 @@ enum BulkHostParser {
         let seeded = hosts.map { host -> Host in
             var copy = host
             guard let asked = host.section,
-                  let key = HostStore.headingKey(ConfigurationHygiene.sanitizedName(asked)) else {
+                  let key = HostStore.headingKey(ConfigurationHygiene.sanitizedPath(asked)) else {
                 copy.section = nil
                 return copy
             }
             copy.section = byKey[key]
-                ?? ConfigurationHygiene.cleanedName(asked)
+                ?? ConfigurationHygiene.cleanedPath(asked)
             return copy
         }
         // By KEY, not by scanning `existing` per host: 2,000 rows against a
@@ -3508,11 +3864,11 @@ enum BulkHostParser {
         let seeded = hosts.map { host -> Host in
             var copy = host
             guard let asked = host.section,
-                  let key = HostStore.headingKey(ConfigurationHygiene.sanitizedName(asked)) else {
+                  let key = HostStore.headingKey(ConfigurationHygiene.sanitizedPath(asked)) else {
                 copy.section = nil
                 return copy
             }
-            copy.section = byKey[key] ?? ConfigurationHygiene.cleanedName(asked)
+            copy.section = byKey[key] ?? ConfigurationHygiene.cleanedPath(asked)
             return copy
         }
         let taken = Set(existing.map(\.connectionKey))
@@ -3542,6 +3898,10 @@ enum BulkHostParser {
         return (movedIDs.count, subgroups.count)
     }
 
+    /// `ssh://…`, `https://…`: the text starts with a scheme. A "://" further
+    /// on is part of a web address.
+    static func hasScheme(_ text: String) -> Bool { WebAddress.hasScheme(text) }
+
     /// One table row → one `Host`, or nil when the address is not a usable
     /// target (the sheet counts those and says so rather than landing a host
     /// that can never connect).
@@ -3570,7 +3930,8 @@ enum BulkHostParser {
         let label = section?.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         // Type Web with a bare address: https, as the Add Host web form does.
-        if type == .web, !WebAddress.hasWebScheme(raw) { raw = "https://" + raw }
+        // A scheme counts at the start only: `10.0.0.1/login?next=https://…`.
+        if type == .web, !hasScheme(raw) { raw = "https://" + raw }
         // A console is never filed in a group — it lives in Recent only (the
         // user, 6.0 (42)): a Serial row is refused, like a row with no target.
         if type == .serial { return nil }
@@ -3587,20 +3948,33 @@ enum BulkHostParser {
         let host: String
         let port: Int
         let addressUser: String
-        // Same test, same parser, as HostEditSheet's Host field: a pasted
-        // `admin@10.0.0.1:2222` must come apart here instead of being handed
-        // to the SSH layer whole.
-        if raw.contains(":") || raw.contains("[") || raw.contains("@") {
-            guard let parsed = ConnectParser.parse(raw, requireHostShape: false) else { return nil }
+        var type = type
+        // Any other link says what it is too, as http(s):// does above:
+        // `ssh://admin@10.0.0.1:2222`, `telnet://…`, `rdp://…`, `vnc://…`.
+        // `ssh://admin` was saved as the user of that first one. A scheme that
+        // opens no saved host (`ftp://…`) makes none.
+        if hasScheme(raw) {
+            guard let link = ConnectParser.externalLink(raw) ?? DesktopPlan.parse(raw) else { return nil }
+            host = link.address
+            port = link.port
+            addressUser = link.username
+            if link.kind != type.kind { type = HostType(host: link) ?? type }
+        } else if raw.contains(":") || raw.contains("[") || raw.contains("@") {
+            // Same test, same parser, as HostEditSheet's Host field: a pasted
+            // `admin@10.0.0.1:2222` must come apart here instead of being
+            // handed to the SSH layer whole.
+            guard let parsed = ConnectParser.parse(raw, requireHostShape: false, lowestPort: type.kind.lowestPort) else { return nil }
             host = parsed.address
             // Telnet's own port unless the cell wrote one.
-            let wrotePort = raw.range(of: #":\d+$"#, options: .regularExpression) != nil
-            port = type == .telnet && !wrotePort ? Host.defaultTelnetPort : parsed.port
-            addressUser = parsed.username
+            let wrotePort = ConnectParser.typedPort(raw)
+            port = wrotePort ? type.kind.port(typed: parsed.port, in: raw) : type.kind.defaultPort
+            // A password in a desktop's address is never kept, as in `DesktopPlan.parse`.
+            addressUser = type.kind.isRemoteDesktop ? String(parsed.username.prefix { $0 != ":" }) : parsed.username
         } else {
-            guard !raw.contains(where: { $0.isWhitespace }) else { return nil }
+            // "10.0.0.1/24" is a network, not a host.
+            guard !raw.contains(where: { $0.isWhitespace || $0 == "/" || $0 == "?" || $0 == "#" }) else { return nil }
             host = raw
-            port = type == .telnet ? Host.defaultTelnetPort : Host.defaultSSHPort
+            port = type.kind.defaultPort
             addressUser = ""
         }
 
@@ -3613,7 +3987,7 @@ enum BulkHostParser {
         }
 
         var made = Host(name: trimmedName.isEmpty ? host : trimmedName,
-                        kind: type == .telnet ? .telnet : .ssh,
+                        kind: type.kind,
                         address: host,
                         port: port,
                         username: username,
@@ -3722,6 +4096,8 @@ final class HostStore: ObservableObject {
     private static var trashURL: URL { baseDirectory.appendingPathComponent(HostTrash.fileName) }
     /// Last time's tabs (`TabRestore`): beside hosts.json, this Mac's only.
     /// The name is `TabRestore.fileName`, spelled out: the worker harnesses stop at Models.
+    /// Trusted Remote Desktop certificates (`KnownDesktops`).
+    static var knownDesktopsURL: URL { baseDirectory.appendingPathComponent("known_desktops.json") }
     static var openTabsURL: URL { baseDirectory.appendingPathComponent("open-tabs.json") }
     private static var recentsURL: URL { baseDirectory.appendingPathComponent("recents.json") }
 
@@ -5669,16 +6045,51 @@ extension String {
 /// The keys an entry of credentials.json may carry — checked by name when a
 /// backup or a Sync round brings the file in (`BackupManager.validate`), so a
 /// hand-made file with a "password" beside a credential is refused instead of
-/// written to disk. Every field `Credential` encodes must be listed: leaving
-/// `websites` (5.0 (24)) off made every backup or Sync round with a web login
-/// refuse the whole file. `publicKey` (6.1) is public, not a secret.
+/// written to disk. Every field `Credential` encodes must be listed: one that
+/// is not is kept as a newer build's, and one whose name reads like a secret
+/// makes every backup and Sync round refuse the whole file. So never name a
+/// field with a word of `looksSecret` (`pinOrder`). `publicKey` (6.1) is
+/// public, not a secret.
 nonisolated enum CredentialFileKeys {
     static let allowed: Set<String> = ["id", "name", "username", "websites", "publicKey", "certificate"]
 
-    /// Per entry, the keys not in `allowed` (sorted); nil = not a list of objects.
+    /// Per entry, the keys that must not be in this file (sorted): not in
+    /// `allowed` AND reading like a secret, here or anywhere inside the value.
+    /// nil = not a list of objects. Any other unknown key is a newer build's
+    /// field (6.2 (15)): refusing those stopped every credential, password and
+    /// key from syncing until this Mac was updated.
     static func unexpected(in data: Data) -> [[String]]? {
         guard let entries = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return nil }
-        return entries.map { Set($0.keys).subtracting(allowed).sorted() }
+        return entries.map { entry in
+            entry.filter { !allowed.contains($0.key) && (looksSecret($0.key) || holdsSecret($0.value, looksSecret)) }.keys.sorted()
+        }
+    }
+
+    /// Stricter than `UnknownFields.looksSecret`, because this file is about
+    /// logins: `pwd`, `psk`, `otpSeed`, `private-key` … as whole words of the
+    /// name (`pinned` and `bypass` are none).
+    static func looksSecret(_ key: String) -> Bool {
+        if UnknownFields.looksSecret(key) { return true }
+        var words: [String] = [], word = ""
+        let letters = Array(key)
+        for (i, c) in letters.enumerated() {
+            if !c.isLetter { words.append(word); word = ""; continue }
+            // A capital starts a word after a small letter (`wifiPSK`), or
+            // before one (`PSKValue`).
+            if c.isUppercase, i > 0, letters[i - 1].isLowercase || (i + 1 < letters.count && letters[i + 1].isLowercase) { words.append(word); word = "" }
+            word += c.lowercased()
+        }
+        words.append(word)
+        if !Set(words).isDisjoint(with: ["pass", "passcode", "pwd", "pin", "psk", "otp", "totp", "seed", "pem"]) { return true }
+        let joined = words.joined()
+        return ["password", "passphrase", "privatekey", "apikey"].contains { joined.contains($0) }
+    }
+
+    static func holdsSecret(_ value: Any, _ isSecret: (String) -> Bool = UnknownFields.looksSecret) -> Bool {
+        if let object = value as? [String: Any] {
+            return object.contains { isSecret($0.key) || holdsSecret($0.value, isSecret) }
+        }
+        return (value as? [Any])?.contains { holdsSecret($0, isSecret) } ?? false
     }
 }
 
@@ -5697,6 +6108,11 @@ struct Credential: Identifiable, Codable, Hashable {
     /// Only the public line lives here — the private key and its passphrase
     /// are in the Keychain vault (`Keychain.key(for:)`), like the password.
     var publicKey: String? = nil
+
+    /// The credential in a picker: "name (username)", or the name alone when
+    /// it has no user (a VNC password).
+    var menuLabel: String { Self.menuLabel(name: name, username: username) }
+    static func menuLabel(name: String, username: String) -> String { username.isEmpty ? name : "\(name) (\(username))" }
     /// The OpenSSH user certificate for that key (6.1), a `-cert.pub` line.
     /// Public like `publicKey`; offered before the bare key. nil = none.
     var certificate: String? = nil

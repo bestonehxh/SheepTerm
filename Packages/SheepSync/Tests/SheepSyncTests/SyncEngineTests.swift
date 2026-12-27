@@ -774,6 +774,166 @@ final class SyncEngineTests: XCTestCase {
         XCTAssertNotNil(a.engine.lastError)
     }
 
+    // MARK: The ID token
+
+    final class Account: GoogleAccountProtocol, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _trouble: (any Error)?, _word: String? = "signed by Google"
+        var trouble: (any Error)? { get { lock.withLock { _trouble } } set { lock.withLock { _trouble = newValue } } }
+        var word: String? { get { lock.withLock { _word } } set { lock.withLock { _word = newValue } } }
+        func token() async throws -> String { if let trouble { throw trouble }; return "a" }
+        func invalidate() async {}
+        func profile() async -> GoogleOAuth.Profile? { nil }
+        func revoke() async {}
+        func idToken() async -> String? { word }
+    }
+    /// A backend whose next listing waits for `go`, then finds the sign-in no longer valid.
+    actor Stuck: SyncBackend {
+        let inner = MemorySyncBackend()
+        private(set) var isWaiting = false
+        private var stuck = false, waiter: CheckedContinuation<Void, Never>?
+        func stick() { stuck = true }
+        func go() { waiter?.resume(); waiter = nil }
+        func read(_ name: String) async throws -> Data? { try await inner.read(name) }
+        func write(_ name: String, _ data: Data) async throws { try await inner.write(name, data) }
+        func delete(_ name: String) async throws { try await inner.delete(name) }
+        func versions(_ names: [String]) async throws -> [String: String] {
+            guard stuck else { return try await inner.versions(names) }
+            stuck = false; isWaiting = true
+            await withCheckedContinuation { waiter = $0 }
+            isWaiting = false
+            throw SyncBackendError.notAuthorized
+        }
+    }
+    private func signedIn(_ account: Account, _ drive: any SyncBackend, secrets: MemorySecrets) -> SyncEngine {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sheepsync-test-\(UUID().uuidString)")
+        dirs.append(dir)
+        return SyncEngine(configuration: SyncConfiguration(
+            appName: "TestApp", google: GoogleClient(clientID: "1-x.apps.googleusercontent.com", clientSecret: nil),
+            keychainService: "unused", stateDirectory: dir, deviceName: "A", debounce: .milliseconds(10), interval: .seconds(3600)),
+            secrets: secrets, transport: GoogleTransport(exchangeCode: { _, _, _, _ in throw GoogleOAuth.OAuthError.cancelled },
+                                                         makeAccount: { _, _, _ in (account, drive) }))
+    }
+
+    /// A sign-in Google has ended is over here at once, with no vault open too; one Google cannot be asked about is not.
+    func testWhoIsSignedInForAnotherService() async throws {
+        let nobody = signedIn(Account(), drive, secrets: MemorySecrets())
+        nobody.start(); let none = try await nobody.idToken(); XCTAssertNil(none)
+
+        let account = Account(), secrets = MemorySecrets()
+        SyncEngine.setRefreshToken("refresh", in: secrets)
+        let engine = signedIn(account, drive, secrets: secrets)
+        await engine.checkVault(); XCTAssertEqual(engine.phase, .needsNewPassphrase)
+        let who = try await engine.idToken(); XCTAssertEqual(who, "signed by Google")
+        for (trouble, word) in [(URLError(.timedOut), "x"), (nil, nil)] as [((any Error)?, String?)] {
+            account.trouble = trouble; account.word = word
+            do { _ = try await engine.idToken(); XCTFail("Google did not say") } catch {}
+            XCTAssertEqual(engine.phase, .needsNewPassphrase); XCTAssertEqual(SyncEngine.refreshToken(in: secrets), "refresh"); XCTAssertNil(engine.lastError)
+        }
+        account.trouble = GoogleOAuth.OAuthError.invalidGrant
+        let ended = try await engine.idToken(); XCTAssertNil(ended)
+        XCTAssertEqual(engine.phase, .signedOut); XCTAssertNil(SyncEngine.refreshToken(in: secrets)); XCTAssertNotNil(engine.lastError)
+    }
+
+    /// Google's reply to a sign-in, once told to go.
+    actor Slow { var asked: [CheckedContinuation<Void, Never>] = []; var count: Int { asked.count }; func wait() async { await withCheckedContinuation { asked.append($0) } }; func go(_ i: Int) { asked[i].resume() } }
+    /// Cancel works to the end: also when the browser has answered and Google's own reply is still on its way. That one signs nobody in, and does not
+    /// end the next sign-in either.
+    func testCancelWhileGoogleIsStillToReply() async throws {
+        let slow = Slow(), secrets = MemorySecrets(), dir = FileManager.default.temporaryDirectory.appendingPathComponent("sheepsync-test-\(UUID().uuidString)"); dirs.append(dir)
+        let engine = SyncEngine(configuration: SyncConfiguration(
+            appName: "TestApp", google: GoogleClient(clientID: "1-x.apps.googleusercontent.com", clientSecret: nil),
+            keychainService: "unused", stateDirectory: dir, deviceName: "A", debounce: .milliseconds(10), interval: .seconds(3600)), secrets: secrets,
+            transport: GoogleTransport(exchangeCode: { _, code, _, _ in
+                await slow.wait(); return GoogleOAuth.TokenResponse(accessToken: "a", expiresIn: 3600, refreshToken: "r " + code, email: code + "@x.y", picture: nil, scopes: nil)
+            }, makeAccount: { [drive] _, _, _ in (Account(), drive) }))
+        var pages: [URL] = []; engine.openURL = { pages.append($0) }
+        func answer(_ i: Int, _ code: String) async throws {
+            while pages.count <= i { try await Task.sleep(for: .milliseconds(5)) }
+            let q = URLComponents(url: pages[i], resolvingAgainstBaseURL: false)!.queryItems!, v = { (n: String) in q.first { $0.name == n }!.value! }
+            _ = try await URLSession.shared.data(from: URL(string: "\(v("redirect_uri"))?code=\(code)&state=\(v("state"))")!)
+            while await slow.count <= i { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        let first = Task { await engine.signIn() }; try await answer(0, "one"); XCTAssertEqual(engine.phase, .signingIn)
+        engine.cancelSignIn(); XCTAssertEqual(engine.phase, .signedOut); XCTAssertNil(engine.lastError)
+        let second = Task { await engine.signIn() }; while pages.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        await slow.go(0); await first.value; XCTAssertEqual(engine.phase, .signingIn); XCTAssertNil(engine.account); XCTAssertNil(SyncEngine.refreshToken(in: secrets))
+        try await answer(1, "two"); await slow.go(1); await second.value; XCTAssertEqual(engine.account, "two@x.y"); XCTAssertEqual(SyncEngine.refreshToken(in: secrets), "r two"); XCTAssertEqual(engine.phase, .needsNewPassphrase)
+    }
+
+    /// Google's page signs in with the Drive box left empty too: no vault can ever be read then. The reason is said, and signing out works.
+    func testSignedInWithoutDriveSaysSoAndSignsOut() async throws {
+        actor NoDrive: SyncBackend {
+            func read(_ name: String) async throws -> Data? { throw SyncBackendError.http(403, "Request had insufficient authentication scopes.") }
+            func versions(_ names: [String]) async throws -> [String: String] { throw SyncBackendError.http(403, "") }
+            func write(_ name: String, _ data: Data) async throws {}
+            func delete(_ name: String) async throws {}
+        }
+        for scopes in [["openid"], ["openid", GoogleOAuth.driveScope], nil] {
+            let secrets = MemorySecrets(), dir = FileManager.default.temporaryDirectory.appendingPathComponent("sheepsync-test-\(UUID().uuidString)"); dirs.append(dir)
+            let engine = SyncEngine(configuration: SyncConfiguration(
+                appName: "TestApp", google: GoogleClient(clientID: "1-x.apps.googleusercontent.com", clientSecret: nil),
+                keychainService: "unused", stateDirectory: dir, deviceName: "A", debounce: .milliseconds(10), interval: .seconds(3600)), secrets: secrets,
+                transport: GoogleTransport(exchangeCode: { _, _, _, _ in
+                    GoogleOAuth.TokenResponse(accessToken: "a", expiresIn: 3600, refreshToken: "r", email: "a@x.y", picture: nil, scopes: scopes)
+                }, makeAccount: { _, _, _ in (Account(), NoDrive()) }))
+            engine.openURL = { url in
+                let q = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!, v = { (n: String) in q.first { $0.name == n }!.value! }
+                let back = URL(string: "\(v("redirect_uri"))?code=c&state=\(v("state"))")!
+                Task { _ = try? await URLSession.shared.data(from: back) }
+            }
+            await engine.signIn(); XCTAssertEqual(engine.phase, .checkingVault)
+            XCTAssertEqual(engine.lastError?.contains("was not allowed at sign-in"), scopes == ["openid"], engine.lastError ?? "-")
+            await engine.signOut(); XCTAssertEqual(engine.phase, .signedOut); XCTAssertNil(engine.lastError); XCTAssertNil(SyncEngine.refreshToken(in: secrets))
+        }
+    }
+
+    /// Sign Out pressed twice while Google is slow to take it: the second one must not end the sign-in that came after the first.
+    func testASecondSignOutLeavesTheNextSignInAlone() async throws {
+        actor Leaving: GoogleAccountProtocol {
+            let slow: Slow; init(_ s: Slow) { slow = s }
+            func token() async throws -> String { "t" }; func invalidate() {}; func profile() async -> GoogleOAuth.Profile? { nil }; func revoke() async { await slow.wait() }
+        }
+        let slow = Slow(), secrets = MemorySecrets(), dir = FileManager.default.temporaryDirectory.appendingPathComponent("sheepsync-test-\(UUID().uuidString)"); dirs.append(dir)
+        SyncEngine.setRefreshToken("old", in: secrets)
+        let engine = SyncEngine(configuration: SyncConfiguration(
+            appName: "TestApp", google: GoogleClient(clientID: "1-x.apps.googleusercontent.com", clientSecret: nil),
+            keychainService: "unused", stateDirectory: dir, deviceName: "A", debounce: .milliseconds(10), interval: .seconds(3600)), secrets: secrets,
+            transport: GoogleTransport(exchangeCode: { _, _, _, _ in
+                GoogleOAuth.TokenResponse(accessToken: "a", expiresIn: 3600, refreshToken: "new", email: "b@x.y", picture: nil, scopes: nil)
+            }, makeAccount: { [drive] _, _, _ in (Leaving(slow), drive!) }))
+        engine.openURL = { url in
+            let q = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!, v = { (n: String) in q.first { $0.name == n }!.value! }
+            let back = URL(string: "\(v("redirect_uri"))?code=c&state=\(v("state"))")!
+            Task { _ = try? await URLSession.shared.data(from: back) }
+        }
+        let first = Task { await engine.signOut() }, second = Task { await engine.signOut() }
+        while await slow.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        await slow.go(0); while engine.phase != .signedOut { try await Task.sleep(for: .milliseconds(5)) }
+        await engine.signIn(); XCTAssertEqual(engine.phase, .needsNewPassphrase)
+        await slow.go(1); await first.value; await second.value
+        XCTAssertEqual(engine.phase, .needsNewPassphrase); XCTAssertEqual(engine.account, "b@x.y"); XCTAssertEqual(SyncEngine.refreshToken(in: secrets), "new")
+    }
+
+    /// The sync in flight finds out too, later: by then somebody may have signed in again, and that sign-in stays.
+    func testAnEndedSignInWaitsForTheSyncInFlight() async throws {
+        let account = Account(), stuck = Stuck(), secrets = MemorySecrets()
+        SyncEngine.setRefreshToken("refresh", in: secrets)
+        let engine = signedIn(account, stuck, secrets: secrets), app = FakeApp()
+        app["hosts"] = "h"; engine.dataSource = app
+        await engine.checkVault(); try await engine.createVault(passphrase: "p"); await engine.syncNow()
+        await stuck.stick()
+        let round = Task { await engine.syncNow() }
+        while await !stuck.isWaiting { await Task.yield() }
+        account.trouble = GoogleOAuth.OAuthError.invalidGrant
+        var isOver = false
+        let asked = Task { let t = try await engine.idToken(); isOver = true; return t }
+        try await Task.sleep(for: .milliseconds(50)); XCTAssertFalse(isOver, "the round is still out there")
+        await stuck.go()
+        let none = try await asked.value; XCTAssertNil(none); await round.value
+        XCTAssertEqual(engine.phase, .signedOut); XCTAssertFalse(engine.isSyncing)
+    }
+
     // MARK: A setting an older build deletes
 
     private func settingsMac(_ name: String) -> Mac {

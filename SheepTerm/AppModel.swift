@@ -26,6 +26,8 @@ final class SessionTab: ObservableObject, Identifiable {
         case files(FilesTabController)
         /// A Ping tab (6.0 (2)) — no terminal, no log file.
         case ping(PingTabController)
+        /// A Remote Desktop tab (RDP, VNC) — a screen; no terminal, no log.
+        case desktop(DesktopTabController)
     }
 
     let id = UUID()
@@ -42,7 +44,7 @@ final class SessionTab: ObservableObject, Identifiable {
             switch content {
             case .ssh(let controller): controller.setHighlightEnabled(highlightEnabled)
             case .serial(let controller): controller.setHighlightEnabled(highlightEnabled)
-            case .local, .web, .files, .ping: return
+            case .local, .web, .files, .ping, .desktop: return
             }
             // The default for the NEXT tab follows whichever toggle was used
             // last — ⇧⌘H or the tab's context menu (the status-bar sheep was
@@ -59,7 +61,7 @@ final class SessionTab: ObservableObject, Identifiable {
             switch content {
             case .ssh(let controller): controller.adoptVendor(highlightVendor)
             case .serial(let controller): controller.adoptVendor(highlightVendor)
-            case .local, .web, .files, .ping: break
+            case .local, .web, .files, .ping, .desktop: break
             }
         }
     }
@@ -71,6 +73,8 @@ final class SessionTab: ObservableObject, Identifiable {
     var vendorManuallyChosen = false
     var wasConnected = false
     var autoReconnectAttempts = 0
+    /// Dropped, and an automatic reconnect is on its way (`scheduleAutoReconnect`).
+    var reconnectPending = false
     /// Brought back at launch (Reopen Last Tabs): not dialled yet, its card
     /// shows Connect. A reconnect replaces the tab, so this is never cleared.
     var awaitsConnect = false
@@ -124,8 +128,6 @@ struct AddHostsRequest: Identifiable {
     var importFile = false
     /// Scratch renders only (SHEEPTERM_DEBUG_WORKSPACE_PNG): rows pasted in on open.
     var debugPaste: String? = nil
-    /// DEBUG renders: open on the review step.
-    var debugReview = false
     /// DEBUG renders (What's New, 6.1 (60)): this file imported on open,
     /// through the same path as Import….
     var debugImport: URL? = nil
@@ -229,7 +231,7 @@ final class AppModel: ObservableObject {
         // A prompt-named title already carries the cable / address.
         if tab.promptName != nil { return tab.title }
         switch tab.content {
-        case .local, .web, .files, .ping:
+        case .local, .web, .files, .ping, .desktop:
             return tab.title
         case .ssh(let controller):
             let address = controller.host.address
@@ -261,6 +263,7 @@ final class AppModel: ObservableObject {
         if case .web(let controller) = tab.content { return controller }
         if case .files(let controller) = tab.content { return controller }
         if case .ping(let controller) = tab.content { return controller }
+        if case .desktop(let controller) = tab.content { return controller }
         return terminalHost(of: tab)
     }
     // Launch clean like Terminal.app — the sidebar opens with ⌘0 or the
@@ -327,6 +330,18 @@ final class AppModel: ObservableObject {
     @Published var showNetworkInfo = false
     /// Snippets → Edit Snippets… / Broadcast to Tabs… (4.2 (4)).
     @Published var showSnippets = false
+    /// ⇧⌘S: the picker for the current tab.
+    @Published var snippetPick: SnippetPickRequest?
+    /// Command History ▸ Save as Snippet: the line Edit Snippets opens with.
+    var snippetDraft: String?
+    /// What a picker's sheet does once it is gone (`onDismiss`): a sheet asked
+    /// for while another is still closing may never appear.
+    var afterSheet: (() -> Void)?
+    func runAfterSheet() {
+        let work = afterSheet
+        afterSheet = nil
+        work?()
+    }
     @Published var showBroadcast = false
     /// Command history picker (⌘Y) and the snippet-variables form; each is a
     /// sheet presented by ContentView.
@@ -400,7 +415,7 @@ final class AppModel: ObservableObject {
                 switch tab.content {
                 case .ssh(let controller): controller.terminalHost.cancelCommandGuard(turnedOff: true)
                 case .serial(let controller): controller.terminalHost.cancelCommandGuard(turnedOff: true)
-                case .local, .web, .files, .ping: break
+                case .local, .web, .files, .ping, .desktop: break
                 }
             }
         }
@@ -416,7 +431,7 @@ final class AppModel: ObservableObject {
                     controller.terminalHost.cancelSafePaste(reason: .stopped)
                 case .serial(let controller):
                     controller.terminalHost.cancelSafePaste(reason: .stopped)
-                case .local, .web, .files, .ping:
+                case .local, .web, .files, .ping, .desktop:
                     break
                 }
             }
@@ -561,7 +576,7 @@ final class AppModel: ObservableObject {
             case .local(let controller): Theme.apply(to: controller.terminalView)
             case .ssh(let controller): Theme.apply(to: controller.terminalView)
             case .serial(let controller): Theme.apply(to: controller.terminalView)
-            case .web, .files, .ping: break
+            case .web, .files, .ping, .desktop: break
             }
         }
         NotificationCenter.default.post(name: Theme.terminalThemeDidChange, object: nil)
@@ -654,6 +669,8 @@ final class AppModel: ObservableObject {
         // now. Compile the per-vendor packs once, here — there is no Settings
         // UI left to recompile them, so nothing ever calls this again.
         Highlighter.installDefaults()
+        ConnectionCardView.watchTyping()
+        ConnectionCardView.paneInFront = { [weak self] in self.flatMap { $0.selectedID.flatMap($0.paneContent(ofSession:))?.paneView } }
         FileServerEngines.install()
         // Settings ▸ Optimization ▸ At Launch (6.1): a terminal tab, or Home
         // (the board shown while no tab is open). Home on a new Mac; an
@@ -835,8 +852,8 @@ final class AppModel: ObservableObject {
         addHostsRequest = AddHostsRequest(groupID: groupID, importFile: importFile)
     }
 
-    /// Hosts ▸ Export Hosts… (6.0 (57)): every saved SSH host as JSON, CSV or
-    /// an OpenSSH config — names, addresses, ports, users, groups, jump
+    /// Hosts ▸ Export Hosts… (6.0 (57)): every saved host as JSON, CSV or (SSH
+    /// only) an OpenSSH config — names, addresses, ports, users, groups, jump
     /// hosts; never a password or a key (`HostListCodec`).
     func exportHostsViaPanel() {
         let entries = HostListCodec.entries(groups: store.groups) { [credentialStore] host in
@@ -866,6 +883,13 @@ final class AppModel: ObservableObject {
                 let alert = SheepAlert()
                 alert.messageText = String(localized: "Jump hosts not in the CSV: \(jumps)")
                 alert.informativeText = String(localized: "JSON and OpenSSH config keep them.")
+                alert.sheepStyled().runModal()
+            }
+            let others = HostListCodec.notInSSHConfig(entries)
+            if format == .sshConfig, others > 0 {
+                let alert = SheepAlert()
+                alert.messageText = String(localized: "Hosts not in the OpenSSH config: \(others)")
+                alert.informativeText = String(localized: "JSON and CSV keep them.")
                 alert.sheepStyled().runModal()
             }
         } catch {
@@ -1039,6 +1063,7 @@ final class AppModel: ObservableObject {
                 controller.close()
                 sweep.append(controller.localPath)
             case .ping(let controller): controller.close()
+            case .desktop(let controller): controller.close()
             case .local, .web: break    // no worker, no log
             }
         }
@@ -1158,7 +1183,7 @@ final class AppModel: ObservableObject {
     /// the whole file's, and the corrections are named once.
     func confirmImport(_ payload: SharePayload) {
         var groups = payload.allGroups
-        let hygiene = ConfigurationHygiene.sanitize(&groups, emptyGroupName: String(localized: "Imported Group"))
+        let hygiene = ConfigurationHygiene.sanitize(&groups, emptyGroupName: String(localized: "Imported Group"), paths: true)
         // Deduped HERE, before any count is shown: `applyImport` collapses a
         // row the file repeated exactly, so "Import “Lab” (12 hosts)?" over
         // such a file was a promise of twelve that only eleven kept. The SAME
@@ -1357,6 +1382,8 @@ final class AppModel: ObservableObject {
     /// the big centered panel instead of the small caret badge).
     func focusActiveTerminal() {
         guard let tab = selectedTab else { return }
+        // A card that is up is what takes keys there: asked itself, the text half typed in it stays as it is.
+        if paneContent(ofSession: tab.id)?.focusPrompt() == true { return }
         let view: NSView
         switch tab.content {
         case .local(let controller): view = controller.terminalView
@@ -1365,6 +1392,7 @@ final class AppModel: ObservableObject {
         case .web(let controller): view = controller.keyView
         case .files(let controller): view = controller.keyView
         case .ping(let controller): view = controller.keyView
+        case .desktop(let controller): view = controller.keyView
         }
         view.window?.makeFirstResponder(view)
     }
@@ -1377,7 +1405,7 @@ final class AppModel: ObservableObject {
         case .local(let controller): return controller.terminalView
         case .ssh(let controller): return controller.terminalView
         case .serial(let controller): return controller.terminalView
-        case .web, .files, .ping: return nil
+        case .web, .files, .ping, .desktop: return nil
         }
     }
 
@@ -1387,7 +1415,7 @@ final class AppModel: ObservableObject {
         switch selectedTab?.content {
         case .local, .ssh, .serial: return .terminal
         case .web: return .web
-        case .files, .ping, nil: return .none
+        case .files, .ping, .desktop, nil: return .none
         }
     }
 
@@ -1486,7 +1514,7 @@ final class AppModel: ObservableObject {
             quickConnect = QuickConnectRequest(kind: .ssh, addOnly: true, sshPrefill: host)
         case .telnet(let host):
             // The same field carries it: the form takes the prefill of its own kind.
-            quickConnect = QuickConnectRequest(kind: .telnet, addOnly: true, sshPrefill: host)
+            quickConnect = QuickConnectRequest(kind: host.kind, addOnly: true, sshPrefill: host)
         case .unsupported, .alreadySaved:
             NSSound.beep()
         }
@@ -1538,8 +1566,8 @@ final class AppModel: ObservableObject {
         }
         let credential = host.credentialID.flatMap { credentialStore.credential(for: $0) }
         if let credential, !credential.username.isEmpty { host.username = credential.username }
-        let password = credential.flatMap { credentialStore.password(for: $0) }
-            ?? cachedPassword(for: host)
+        let password = (session?.refusedPasswords ?? .init()).first(
+            of: credential.flatMap { credentialStore.password(for: $0) }, cachedPassword(for: host), user: host.username)
         let endpoint = RemoteEndpoint(proto: proto, host: host.address, port: host.port,
                                       username: host.username, password: password,
                                       legacyAlgorithms: (host.cipherMode ?? .auto) != .modern)
@@ -1547,6 +1575,8 @@ final class AppModel: ObservableObject {
         let controller = FilesTabController(endpoint: endpoint, title: title)
         if sharing { controller.sharedSession = lender }
         controller.reachedThroughJump = throughJump
+        // The SSH tab it was opened from asks for it next time, too.
+        controller.onRefused = { [weak session] user, password in session?.refusedPasswords.note(user: user, password: password) }
         let tab = SessionTab(content: .files(controller), title: title)
         controller.onStatus = { [weak tab] status in tab?.statusInfo = status }
         controller.onCloseTab = { [weak self, weak tab] in
@@ -1587,9 +1617,7 @@ final class AppModel: ObservableObject {
         // saved or renamed later still names its row (review 6.0 (2)).
         controller.savedName = { [weak self] address in
             guard let self else { return nil }
-            let saved = self.store.groups.flatMap(\.hosts).filter { $0.kind == .ssh || $0.kind == .telnet }
-                .map { (name: $0.name, address: $0.address) }
-            return PingPlan.savedName(for: address, in: saved)
+            return PingPlan.savedName(for: address, in: self.store.groups.flatMap(\.hosts))
         }
         controller.onTitleChange = { [weak tab] title in tab?.title = title }
         controller.onStatus = { [weak tab] status in tab?.statusInfo = status.isEmpty ? nil : status }
@@ -1611,6 +1639,7 @@ final class AppModel: ObservableObject {
         controller.add(targets: targets, started: started)
     }
 
+
     // MARK: Reopen Last Tabs (6.1 (35), `TabRestore`)
 
     /// What a pane is, for `open-tabs.json`; nil = not kept (a Files tab, an
@@ -1624,13 +1653,16 @@ final class AppModel: ObservableObject {
             return host
         }
         switch tab.content {
-        case .local: return .local
-        case .ssh(let controller): return .host(scrubbed(controller.host))
-        case .serial(let controller): return .host(scrubbed(controller.host))
+        // A log opened read-only is not a shell: it came back as one (6.2 (15)).
+        case .local(let controller): return controller.logFile == nil ? .local : nil
+        case .ssh(let controller): return .host(scrubbed(controller.hostToKeep))
+        case .serial(let controller): return controller.isShared ? nil : .host(scrubbed(controller.host))
         case .web(let controller): return .host(controller.host)
         case .ping(let controller):
             let targets = controller.rows.map(\.address)
             return targets.isEmpty ? nil : .ping(targets)
+        // The host as saved: no typed password, nothing dialled until Connect.
+        case .desktop(let controller): return .host(controller.hostToKeep)
         case .files: return nil
         }
     }
@@ -1725,7 +1757,7 @@ final class AppModel: ObservableObject {
         let split: SavedSplit
         /// The group it goes in: the first saved pane's.
         let groupID: UUID?
-        /// Panes of the tab that a saved split cannot hold (a cable, Files, Ping).
+        /// Panes of the tab that a saved split does not hold (`TabRestore.savedSplit`).
         let leftOut: Int
     }
 
@@ -1769,7 +1801,7 @@ final class AppModel: ObservableObject {
         if request.leftOut > 0 {
             let alert = SheepAlert()
             alert.messageText = String(localized: "Split saved")
-            alert.informativeText = String(localized: "A console cable, a Files or a Ping pane is not part of a saved split.")
+            alert.informativeText = TabRestore.leftOutNote
             alert.addButton(withTitle: String(localized: "OK"))
             alert.sheepStyled().runModal()
         }
@@ -1815,16 +1847,87 @@ final class AppModel: ObservableObject {
         openPing(targets)
     }
 
+    /// The focused SSH tab's device, as Open File… offers it.
+    var selectedSSHHost: Host? {
+        guard case .ssh(let controller)? = selectedTab?.content else { return nil }
+        return controller.hostToKeep
+    }
+
     func openFilesForSelectedTab() {
         guard let tab = selectedTab, case .ssh(let controller) = tab.content else { NSSound.beep(); return }
         pendingPlacement = .tabAfter(tab.id)
-        openFiles(controller.host, proto: FilesPlan.sshHostProto, session: controller)
+        openFiles(controller.hostToKeep, proto: FilesPlan.sshHostProto, session: controller)
         pendingPlacement = .newTab
     }
 
     var canOpenFilesForSelectedTab: Bool {
         if case .ssh? = selectedTab?.content { return true }
         return false
+    }
+
+    /// RDP and VNC. The login is resolved as an SSH session's is (credential, Keychain, this run's cache), else the
+    /// tab's card asks.
+    private func openDesktop(_ target: Host, completeness: HostCompleteness, password typed: String?, deferred: Bool) {
+        // Recents after the saved hosts: a login saved for a host that is in no group is found by its recent.
+        var host = target.completed(from: store.groups.flatMap(\.hosts) + store.recents.filter { credentialStore.credential(for: $0.credentialID) != nil }, when: completeness)
+        if let credential = host.credentialID.flatMap({ credentialStore.credential(for: $0) }), !credential.username.isEmpty { host.username = credential.username }
+        let controller = DesktopTabController(host: host, password: typed)
+        controller.savedLogin = { [weak self] host in
+            guard let self else { return (nil, nil) }
+            let credential = host.credentialID.flatMap { self.credentialStore.credential(for: $0) }, user = credential?.username ?? ""
+            // Dialled directly, whatever its group: the key has no route.
+            return (user, credential.flatMap { self.credentialStore.password(for: $0) }
+                ?? self.passwordCache[SessionPasswordKey.key(user: user.isEmpty ? host.username : user, address: host.address, port: host.port, via: [])])
+        }
+        controller.onSave = { [weak self] host, password in self?.saveDesktopLogin(host, password: password) }
+        controller.onRefused = { [weak self] host in
+            self?.passwordCache.removeValue(forKey: SessionPasswordKey.key(user: host.username, address: host.address, port: host.port, via: []))
+        }
+        let tab = SessionTab(content: .desktop(controller), title: host.name.isEmpty ? host.address : host.name)
+        controller.onStatus = { [weak tab] status in tab?.statusInfo = status }
+        controller.onCloseTab = { [weak self, weak tab] in
+            guard let self, let tab else { return }
+            self.close(tab: tab)
+        }
+        controller.onFocus = { [weak self, weak tab] in
+            guard let self, let tab, self.selectedID != tab.id else { return }
+            self.selectedID = tab.id
+        }
+        controller.onConnected = { [weak self, weak tab] host, password in
+            guard let self else { return }
+            tab?.wasConnected = true
+            if let password { self.rememberSessionPassword(password, forUser: host.username, host: host, route: []) }
+            if password?.isEmpty != false, tab?.didNoteRecent != true { self.store.noteRecent(host) }
+            tab?.didNoteRecent = true
+        }
+        if attach(tab) { selectedID = tab.id }
+        if deferred {
+            tab.awaitsConnect = true
+            controller.wait { [weak self, weak tab] in
+                guard let self, let tab else { return }
+                self.reconnect(tab: tab)
+            }
+        } else { controller.connect() }
+    }
+
+    /// Save on a desktop's login card. The password goes to the vault, the saved host (if there is one) to the credential.
+    private func saveDesktopLogin(_ host: Host, password: String) -> UUID {
+        let saved = store.groups.flatMap(\.hosts), user = host.username
+        let owner = DesktopPlan.owner(of: host, user: user, in: saved) { h in
+            let name = credentialStore.credential(for: h.credentialID)?.username ?? ""; return name.isEmpty ? h.username : name }
+        let credential = credentialStore.credential(for: owner?.credentialID ?? host.credentialID)
+        let elsewhere = credential.map { DesktopPlan.usedElsewhere($0, by: saved + store.recents, than: host, owner: owner?.id, user: user) } ?? false
+        let id: UUID
+        switch DesktopPlan.keep(user: user, credential: credential, usedElsewhere: elsewhere) {
+        case .update(let known):
+            id = known
+            // Other tabs must not go on with the old one.
+            if Keychain.setPassword(password, for: known) { forgetCachedPasswords(forCredential: known) } else if let credential { CredentialStore.reportKeychainFailure(for: credential) }
+        case .add:
+            id = credentialStore.add(name: host.name.isEmpty ? host.address : host.name, username: user, password: password).id
+        }
+        if let owner, let signed = DesktopPlan.signed(owner, user: user, credential: id) { store.updateHost(signed) }
+        return id
     }
 
     private func openWeb(_ host: Host) {
@@ -1880,19 +1983,33 @@ final class AppModel: ObservableObject {
     /// Snippets menu: type a saved command into the current tab, the way a
     /// paste does (Safe Paste asks about a multi-line one).
     func sendSnippet(_ snippet: Snippet) {
-        guard let tab = selectedTab, let host = terminalHost(of: tab) else { NSSound.beep(); return }
+        guard let tab = selectedTab else { NSSound.beep(); return }
+        sendSnippet(snippet, into: tab.id)
+    }
+
+    /// Whether a snippet has somewhere to go: a terminal tab is current.
+    var canSendSnippet: Bool { selectedTab.flatMap { terminalHost(of: $0) } != nil }
+
+    func openSnippetPicker() {
+        guard canSendSnippet, let tab = selectedTab else { NSSound.beep(); return }
+        snippetPick = SnippetPickRequest(tabID: tab.id)
+    }
+
+    func sendSnippet(_ snippet: Snippet, into tabID: UUID) {
+        guard let tab = tabs.first(where: { $0.id == tabID }), let host = terminalHost(of: tab) else { NSSound.beep(); return }
         guard SnippetVariables.hasPlaceholders(snippet.text) else {
+            guard snippet.hasCommand else { NSSound.beep(); return }
             host.sendCommand(snippet.payload)
             return
         }
         // {{name}} / {{name=default}}: ask first, then send to the tab that
         // was current when the menu item was chosen (if it is still there).
-        let tabID = tab.id
         snippetVariables = SnippetVariablesRequest(title: snippet.name, template: snippet.text) { [weak self] filled in
             guard let self, let tab = self.tabs.first(where: { $0.id == tabID }),
                   let host = self.terminalHost(of: tab) else { NSSound.beep(); return }
             var out = snippet
             out.text = filled
+            guard out.hasCommand else { NSSound.beep(); return }
             host.sendCommand(out.payload)
         }
     }
@@ -1924,7 +2041,7 @@ final class AppModel: ObservableObject {
     func typeHistoryCommand(_ command: String, into tabID: UUID) {
         guard let tab = tabs.first(where: { $0.id == tabID }), let host = terminalHost(of: tab) else { NSSound.beep(); return }
         // One line, controls out: a history file is data from disk.
-        let line = SnippetCodec.commandText(command).replacingOccurrences(of: "\n", with: " ")
+        let line = CommandSendPlan.oneLine(command)
         guard !line.isEmpty else { return }
         host.sendCommand(line)
         focusActiveTerminal()
@@ -1932,10 +2049,15 @@ final class AppModel: ObservableObject {
 
     func clearCommandHistoryForCurrentHost() {
         guard let tab = selectedTab, let key = historyKey(of: tab) else { NSSound.beep(); return }
+        clearCommandHistory(key: key, title: tab.title)
+    }
+
+    /// Asks, then removes what is filed under `key`; `title` names the host.
+    func clearCommandHistory(key: String, title: String) {
         let count = historyStore.commands(for: key).count
         let alert = SheepAlert()
         alert.alertStyle = .warning
-        alert.messageText = String(localized: "Remove command history for “\(tab.title)”?")
+        alert.messageText = String(localized: "Remove command history for “\(title)”?")
         alert.informativeText = count == 0 ? String(localized: "There is nothing saved for this host.")
             : String(localized: "\(count) saved commands for this host will be removed. Other hosts are not touched.")
         // Cancel first, so Return cannot remove the history by accident (the
@@ -1952,7 +2074,7 @@ final class AppModel: ObservableObject {
         case .local(let controller): return controller.terminalHost
         case .ssh(let controller): return controller.terminalHost
         case .serial(let controller): return controller.terminalHost
-        case .web, .files, .ping: return nil
+        case .web, .files, .ping, .desktop: return nil
         }
     }
 
@@ -1963,8 +2085,7 @@ final class AppModel: ObservableObject {
     func broadcast(_ sends: [(id: UUID, payload: String)], confirmed: Bool = false) -> Int {
         var count = 0
         for send in sends {
-            guard let tab = tabs.first(where: { $0.id == send.id }) else { continue }
-            if case .local = tab.content { continue }
+            guard let tab = tabs.first(where: { $0.id == send.id }), takesBroadcast(tab) else { continue }
             // Counted only when the bytes went out: a veto (Safe Paste, a
             // session that refused) is not a send.
             if terminalHost(of: tab)?.sendCommand(send.payload, confirmed: confirmed) == true { count += 1 }
@@ -1973,17 +2094,32 @@ final class AppModel: ObservableObject {
     }
 
     /// Broadcast, several commands (6.1 (46)): the same lines to each tab,
-    /// every tab pacing them against its own device. Returns how many tabs
+    /// every tab pacing them against its own device. Returns the tabs that
     /// started — one that is busy (a paste running, a held Return) is skipped.
-    @discardableResult
-    func broadcastLines(_ lines: [String], to ids: [UUID]) -> Int {
-        var count = 0
+    /// Whether a tab TOOK the first line shows one turn later, when its pacer
+    /// has sent it: a refusal ends the run (`takingLines`).
+    func broadcastLines(_ lines: [String], to ids: [UUID]) -> [UUID] {
+        var started: [UUID] = []
         for id in ids {
-            guard let tab = tabs.first(where: { $0.id == id }) else { continue }
-            if case .local = tab.content { continue }
-            if terminalHost(of: tab)?.sendPacedLines(lines) == true { count += 1 }
+            guard let tab = tabs.first(where: { $0.id == id }), takesBroadcast(tab) else { continue }
+            if terminalHost(of: tab)?.sendPacedLines(lines) == true { started.append(id) }
         }
-        return count
+        return started
+    }
+
+    /// The tabs whose lines (a Broadcast's, a Safe Paste's) are still going out.
+    var takingLines: Set<UUID> {
+        Set(tabs.lazy.filter { self.terminalHost(of: $0)?.isPacingPaste == true }.map(\.id))
+    }
+
+    /// A broadcast is for devices this Mac is connected to: never a local
+    /// shell (`BroadcastSheet` lists none).
+    private func takesBroadcast(_ tab: SessionTab) -> Bool {
+        switch tab.content {
+        case .ssh: return true
+        case .serial(let controller): return !controller.isShared
+        case .local, .web, .files, .ping, .desktop: return false
+        }
     }
 
     /// The status bar's baud menu on a serial tab (5.0 (39)).
@@ -2007,7 +2143,7 @@ final class AppModel: ObservableObject {
     /// The protocol is picked in the open panel and remembered.
     func sendFileViaXModem() {
         guard case .serial(let controller)? = selectedTab?.content else { return }
-        guard !controller.isTransferring else { NSSound.beep(); return }
+        guard !controller.isTransferring, !controller.isShared else { NSSound.beep(); return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -2041,14 +2177,14 @@ final class AppModel: ObservableObject {
     /// whose line no transfer owns (XMODEM or ZMODEM — a break inside one
     /// corrupts it, and on a router can mean ROMMON).
     var canSendBreak: Bool {
-        if case .serial(let controller)? = selectedTab?.content { return !controller.isTransferring }
+        if case .serial(let controller)? = selectedTab?.content { return controller.canSendBreak }
         return false
     }
 
     /// A console tab: the cable, or telnet (binary mode is asked for first —
     /// a console server's line to a ROMMON) — and no transfer on its line.
     var canSendFileViaXModem: Bool {
-        if case .serial(let controller)? = selectedTab?.content { return !controller.isTransferring }
+        if case .serial(let controller)? = selectedTab?.content { return !controller.isTransferring && !controller.isShared }
         return false
     }
 
@@ -2061,7 +2197,9 @@ final class AppModel: ObservableObject {
             case .local, .web: return false
             // A Files tab counts while a transfer is queued or moving.
             case .files(let controller): return controller.busyTransfers > 0
-            case .ping: return false
+            // The desktop itself goes on over there: closing the app only looks away.
+            case .ping, .desktop: return false
+            case .serial(let controller) where controller.isShared: return false
             case .ssh, .serial:
                 // Brought back at launch and never connected: nothing to cut.
                 if tab.awaitsConnect { return false }
@@ -2136,7 +2274,7 @@ final class AppModel: ObservableObject {
     func open(host: Host, completeness: HostCompleteness = .needsCompletion,
               password overridePassword: String? = nil, serialLog: Bool? = nil,
               reusingLogger: SessionLogger? = nil, promptName carriedPromptName: String? = nil,
-              askPasswordFor refused: RefusedLogin? = nil, deferred: Bool = false) {
+              askPasswordFor refused: RefusedLogin? = nil, refusedPasswords: RefusedPasswords = .init(), deferred: Bool = false) {
         if let raw = host.filesProto, let proto = RemoteEndpoint.Proto(rawValue: raw) {
             openFiles(host, proto: proto)
             return
@@ -2150,6 +2288,8 @@ final class AppModel: ObservableObject {
             newLocalTab()
         case .web:
             openWeb(host)
+        case .rdp, .vnc:
+            openDesktop(host, completeness: completeness, password: overridePassword, deferred: deferred)
         case .unsupported:
             refuseUnsupported(host)
         case .split:
@@ -2175,9 +2315,8 @@ final class AppModel: ObservableObject {
             // password is ASKED — neither the saved credential's nor the
             // cache's, one of which the server just refused. The credential
             // itself is left alone (nothing overwrites it silently).
-            let password = refused == .target ? nil : overridePassword
-                ?? credential.flatMap { credentialStore.password(for: $0) }
-                ?? cachedPassword(for: host)
+            let password = refused == .target ? nil : refusedPasswords.first(
+                of: overridePassword, credential.flatMap { credentialStore.password(for: $0) }, cachedPassword(for: host), user: host.username)
             // Jump host (4.2 (4)): the bastion's login is resolved the same
             // way — its credential names the user, its password comes from
             // the Keychain or the session cache, else the worker prompts.
@@ -2199,7 +2338,7 @@ final class AppModel: ObservableObject {
             // Try Again after a refused hop asks for THAT hop's password only.
             let refusedEndpoint = refusedJumpEndpoint
             refusedJumpEndpoint = nil
-            var jumpKeys: [(endpoint: String, key: String)] = []
+            var jumpKeys: [(endpoint: String, key: String, user: String, password: String?)] = []
             /// The hops' endpoints, first hop first: what a typed password is filed under.
             var passwordRoute: [String] = []
             if let route = JumpTarget.route(host: host, saved: store.groups.flatMap(\.hosts), groups: store.groups) {
@@ -2211,14 +2350,15 @@ final class AppModel: ObservableObject {
                     }
                     let endpoint = SessionPasswordKey.endpoint(bastion.address, bastion.port)
                     let cacheKey = SessionPasswordKey.key(user: bastion.username, address: bastion.address, port: bastion.port, via: passwordRoute)
-                    jumpKeys.append((endpoint, cacheKey))
                     passwordRoute.append(endpoint)
                     let asked = refused == .jumpHost && (refusedEndpoint == nil || refusedEndpoint == "\(bastion.address):\(bastion.port)")
                     // A typed hop with no username: the worker's prompt asks,
                     // and `rememberJumpPassword` caches what worked under the
                     // name typed there.
                     let hopPassword = asked || (!hop.saved && bastion.username.isEmpty) ? nil
-                        : bastionCredential.flatMap { credentialStore.password(for: $0) } ?? passwordCache[cacheKey]
+                        : refusedPasswords.first(of: bastionCredential.flatMap { credentialStore.password(for: $0) }, passwordCache[cacheKey],
+                                                 user: bastion.username, hop: endpoint)
+                    jumpKeys.append((endpoint, cacheKey, bastion.username, hopPassword))
                     var step = JumpStep(hop: JumpHop(host: bastion.address, port: bastion.port, username: bastion.username,
                                                      password: hopPassword,
                                                      cipherPolicy: hop.saved ? JumpHop.CipherPolicy(rawValue: (bastion.cipherMode ?? .auto).rawValue) ?? .auto : .auto))
@@ -2249,16 +2389,20 @@ final class AppModel: ObservableObject {
             // cache (a saved credential is the user's to edit — never
             // rewritten here). The key is the one it was looked up under.
             controller.passwordRoute = passwordRoute
+            controller.refusedPasswords = refusedPasswords
             let targetKey = SessionPasswordKey.key(user: host.username, address: host.address, port: host.port, via: passwordRoute)
             controller.onConfiguredPasswordRefused = { [weak self, weak controller] side in
                 guard let self else { return }
                 switch side {
-                case .target: self.passwordCache.removeValue(forKey: targetKey)
+                case .target:
+                    self.passwordCache.removeValue(forKey: targetKey)
+                    if let controller { controller.refusedPasswords.note(user: controller.host.username, password: password) }
                 case .jumpHost:
                     // The hop that refused it, of several; all of them when the worker did not say.
                     let refusedHop = controller?.configuredRefusedJump.map { SessionPasswordKey.endpoint($0.host, $0.port) }
                     for hop in jumpKeys where refusedHop.map({ hop.endpoint == $0 }) ?? true {
                         self.passwordCache.removeValue(forKey: hop.key)
+                        controller?.refusedPasswords.note(user: hop.user, password: hop.password, hop: hop.endpoint)
                     }
                 }
             }
@@ -2416,8 +2560,7 @@ final class AppModel: ObservableObject {
                 let name = host.name.trimmingCharacters(in: .whitespacesAndNewlines)
                 let endpoint = host.kind == .telnet ? "Telnet \(host.address):\(host.port)" : "\(host.address) · \(host.port)"
                 let title = SSHWorker.printable(name.isEmpty ? host.address : name)
-                awaitConnect(tab, header: ConnectionCardHeader(title: title, subtitle: SSHWorker.printable(endpoint),
-                                                               windowTitle: "\(title) — \(SSHWorker.printable(endpoint))"),
+                awaitConnect(tab, header: ConnectionCardHeader(title: title, subtitle: SSHWorker.printable(endpoint)),
                              on: controller.terminalHost)
             } else {
                 controller.start()
@@ -2717,6 +2860,8 @@ final class AppModel: ObservableObject {
             controller.close()
         case .ping(let controller):
             controller.close()
+        case .desktop(let controller):
+            controller.close()
         }
         tabs.remove(at: index)
         // A reconnect keeps the pane: the successor takes the place.
@@ -2746,6 +2891,7 @@ final class AppModel: ObservableObject {
     /// Tab ⇧⌘W): a tab of several panes asks first, since every pane goes
     /// (`WorkspaceBook.panesToConfirm`); a lone pane closes as before.
     func requestClose(workspace id: UUID) {
+        let closing = book.sessions(ofWorkspace: id).compactMap { tab(id: $0) }
         if let count = book.panesToConfirm(closingWorkspace: id), !confirmClosingPanes(count) { return }
         close(workspace: id)
     }
@@ -2790,8 +2936,8 @@ final class AppModel: ObservableObject {
         let host: Host
         switch tab.content {
         case .ssh(let controller): host = controller.host
-        case .serial(let controller): host = controller.host
-        case .local, .web, .files, .ping: return
+        case .serial(let controller) where !controller.isShared: host = controller.host
+        case .serial, .local, .web, .files, .ping, .desktop: return
         }
         let attempts = tab.autoReconnectAttempts
         guard attempts < 3 else {
@@ -2813,7 +2959,9 @@ final class AppModel: ObservableObject {
 
         let delay = [2.0, 5.0, 10.0][attempts]
         let tabID = tab.id
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+        tab.reconnectPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak tab] in
+            tab?.reconnectPending = false
             // Re-check the setting, not just the tab: the user may have turned
             // auto-reconnect off during the 2/5/10 s wait, and a queued block
             // must not connect anyway.
@@ -2836,6 +2984,55 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Where a reconnected tab's old id leads (Broadcast's ticks follow it).
+    private(set) var sessionMoves = AISessionMoves()
+
+    /// What the tab that takes another's place gets of it: the stopwatch, the AI conversation, the device family and the highlight switch.
+    @MainActor private struct CarriedOver {
+        private let id: UUID, vendor: Vendor, manual: Bool, highlight: Bool, tools: FloatingTools.Carried, typing: ConnectionCardPlan.Rest?
+        var isAutoDetected: Bool { !manual && vendor != .auto }
+
+        init(_ old: SessionTab) {
+            id = old.id; vendor = old.highlightVendor; manual = old.vendorManuallyChosen; highlight = old.highlightEnabled
+            tools = FloatingTools.shared.take(old.id)
+            typing = AppModel.shared.terminalHost(ofSession: old.id)?.stillTyped
+        }
+
+        func give(to newTab: SessionTab) {
+            FloatingTools.shared.give(tools, to: newTab.id)
+            if let typing { AppModel.shared.terminalHost(ofSession: newTab.id)?.inherit(typing) }
+            AIPanelModel.shared.carry(from: id, to: newTab.id)
+            newTab.vendorManuallyChosen = manual
+            // An explicit choice (including an explicit .auto) must keep
+            // passive detection OFF on the new controller too.
+            if manual {
+                switch newTab.content {
+                case .ssh(let controller): controller.suppressVendorDetection()
+                case .serial(let controller): controller.suppressVendorDetection()
+                case .local, .web, .files, .ping, .desktop: break
+                }
+            }
+            // didSet on these re-applies the family (adoptVendor → repaint if
+            // enabled) and the on/off state; once the session connects, the
+            // onStatus/onData path schedules the first paint.
+            newTab.highlightVendor = vendor
+            if isAutoDetected {
+                switch newTab.content {
+                case .ssh(let controller): controller.carryAutoDetected(vendor)
+                case .serial(let controller): controller.carryAutoDetected(vendor)
+                case .local, .web, .files, .ping, .desktop: break
+                }
+            }
+            // Carrying the toggle over is not the user toggling: the didSet
+            // writes `highlightDefault` for the NEXT tab, and an automatic
+            // reconnect of a tab the user had switched off was silently
+            // changing the default for every tab after it. Put it back.
+            let defaultBefore = UserDefaults.standard.object(forKey: "highlightDefault")
+            newTab.highlightEnabled = highlight
+            UserDefaults.standard.set(defaultBefore, forKey: "highlightDefault")
+        }
+    }
+
     /// Tears down an SSH/serial tab and opens a fresh session to the same
     /// host, keeping the tab's position in the strip. Returns the successor
     /// tab — nil when none was opened (a web / Files / Ping tab restarts in
@@ -2847,6 +3044,7 @@ final class AppModel: ObservableObject {
         // the log file out from under the one already running.
         guard tabs.contains(where: { $0.id == tab.id }) else { return nil }
         var host: Host
+        var refusedPasswords = RefusedPasswords()
         var serialLog: Bool?
         var handedLogger: SessionLogger?
         // The tab keeps the name its device's prompt gave it (PromptName).
@@ -2855,7 +3053,8 @@ final class AppModel: ObservableObject {
         let carriedNotedBaud = tab.notedSerialBaud
         switch tab.content {
         case .ssh(let controller):
-            host = controller.host
+            host = controller.hostToKeep
+            refusedPasswords = controller.refusedPasswords
             // Keep the same log file across the reconnect — a fresh file
             // per attempt scatters one session over N logs.
             handedLogger = controller.handOverLogger()
@@ -2869,10 +3068,15 @@ final class AppModel: ObservableObject {
             controller.reload()
             return nil
         case .files(let controller):
-            controller.connect()
+            controller.card.claimsKeyboard = controller.phase == .connected && selectedID == tab.id
+            controller.connectAgain()
             return nil
         case .ping(let controller):
             controller.restartAll()
+            return nil
+        case .desktop(let controller):
+            tab.awaitsConnect = false
+            controller.connectAgain()
             return nil
         case .local: return nil
         }
@@ -2881,19 +3085,15 @@ final class AppModel: ObservableObject {
         // picked (or that was auto-detected) mid-session, and the on/off
         // toggle. Carry all three across. (A tab left on .auto with no manual
         // choice will simply re-detect on the reconnected stream anyway.)
-        let oldVendor = tab.highlightVendor
-        let oldManual = tab.vendorManuallyChosen
-        let oldHighlightEnabled = tab.highlightEnabled
+        // The stopwatch survives the reconnect — a reboot is what it times (Fable).
+        let kept = CarriedOver(tab)
         // A family the FINGERPRINT chose is written onto `controller.host` by
         // `adoptVendor`, so `open` would read it as a saved choice and switch
         // detection off for good on the successor — while the tab flag said
         // it was nobody's choice. Open with `.auto`, then hand the family and
         // the provisional lock to the new controller below.
-        let carriedAuto = !oldManual && oldVendor != .auto
-        if carriedAuto { host.vendor = .auto }
+        if kept.isAutoDetected { host.vendor = .auto }
         let index = tabs.firstIndex { $0.id == tab.id }
-        // The stopwatch survives the reconnect — a reboot is what it times (Fable).
-        let carriedTools = FloatingTools.shared.take(tab.id)
         let tabsBefore = tabs.count
         // The successor takes this pane's place (`attach` reads it).
         pendingPlacement = .replacing(tab.id)
@@ -2905,7 +3105,7 @@ final class AppModel: ObservableObject {
         // reconnect (recheck finding 3); the password it authenticated with is
         // in `passwordCache`, keyed on this very host.
         open(host: host, completeness: .complete, serialLog: serialLog, reusingLogger: handedLogger,
-             promptName: carriedPromptName, askPasswordFor: refused)
+             promptName: carriedPromptName, askPasswordFor: refused, refusedPasswords: refusedPasswords)
         // `attach` consumed the placement; if nothing was opened, the old
         // pane must not linger in the book.
         if case .replacing(let old) = pendingPlacement {
@@ -2918,36 +3118,10 @@ final class AppModel: ObservableObject {
         // is somebody else's and must not take this one's family or count.
         guard tabs.count == tabsBefore, let newTab = tabs.last else { return nil }
         do {
-            FloatingTools.shared.give(carriedTools, to: newTab.id)
+            sessionMoves.move(from: tab.id, to: newTab.id)
+            sessionMoves.prune(keeping: Set(tabs.map(\.id)))
             newTab.notedSerialBaud = carriedNotedBaud
-            newTab.vendorManuallyChosen = oldManual
-            // An explicit choice (including an explicit .auto) must keep
-            // passive detection OFF on the new controller too.
-            if oldManual {
-                switch newTab.content {
-                case .ssh(let controller): controller.suppressVendorDetection()
-                case .serial(let controller): controller.suppressVendorDetection()
-                case .local, .web, .files, .ping: break
-                }
-            }
-            // didSet on these re-applies the family (adoptVendor → repaint if
-            // enabled) and the on/off state; once the session connects, the
-            // onStatus/onData path schedules the first paint.
-            newTab.highlightVendor = oldVendor
-            if carriedAuto {
-                switch newTab.content {
-                case .ssh(let controller): controller.carryAutoDetected(oldVendor)
-                case .serial(let controller): controller.carryAutoDetected(oldVendor)
-                case .local, .web, .files, .ping: break
-                }
-            }
-            // Carrying the toggle over is not the user toggling: the didSet
-            // writes `highlightDefault` for the NEXT tab, and an automatic
-            // reconnect of a tab the user had switched off was silently
-            // changing the default for every tab after it. Put it back.
-            let defaultBefore = UserDefaults.standard.object(forKey: "highlightDefault")
-            newTab.highlightEnabled = oldHighlightEnabled
-            UserDefaults.standard.set(defaultBefore, forKey: "highlightDefault")
+            kept.give(to: newTab)
             if let index, tabs.count > 1, index < tabs.count - 1 {
                 tabs.removeLast()
                 tabs.insert(newTab, at: index)
@@ -3035,8 +3209,8 @@ final class AppModel: ObservableObject {
         case .ping: isPing = true
         // What `splitFocusedPane` can only beep at: a cable is exclusive
         // (a telnet console opens again), a Files tab has no second copy.
-        case .serial(let controller): guard controller.isTelnet else { return false }
-        case .files: return false
+        case .serial(let controller): guard controller.isTelnet, !controller.isShared else { return false }
+        case .files, .desktop: return false
         case .local, .ssh, .web: break
         }
         return book.canSplit(beside: tab.id, direction, compact: isPing)
@@ -3052,12 +3226,12 @@ final class AppModel: ObservableObject {
             // Same as `reconnect`: a family the FINGERPRINT chose is written
             // onto `controller.host`; opening with it would read as a saved
             // choice and switch detection off on the new pane for good.
-            var host = controller.host.forSecondSession
+            var host = controller.hostToKeep.forSecondSession
             if !tab.vendorManuallyChosen && tab.highlightVendor != .auto { host.vendor = .auto }
-            open(host: host, completeness: .complete)
+            open(host: host, completeness: .complete, refusedPasswords: controller.refusedPasswords)
         case .serial(let controller):
             // A cable is exclusive; a telnet console opens again like SSH.
-            guard controller.isTelnet else { NSSound.beep(); break }
+            guard controller.isTelnet, !controller.isShared else { NSSound.beep(); break }
             var host = controller.host
             if !tab.vendorManuallyChosen && tab.highlightVendor != .auto { host.vendor = .auto }
             open(host: host, completeness: .complete)
@@ -3068,7 +3242,7 @@ final class AppModel: ObservableObject {
                 host.address = url
             }
             open(host: host, completeness: .complete)
-        case .files:
+        case .files, .desktop:
             NSSound.beep()
         case .ping:
             openPing(inNewTab: true)
@@ -3086,10 +3260,10 @@ final class AppModel: ObservableObject {
             NSSound.beep()
             return
         }
-        var host = controller.host.forSecondSession
+        var host = controller.hostToKeep.forSecondSession
         if !tab.vendorManuallyChosen && tab.highlightVendor != .auto { host.vendor = .auto }
         pendingPlacement = .tabAfter(tab.id)
-        open(host: host, completeness: .complete)
+        open(host: host, completeness: .complete, refusedPasswords: controller.refusedPasswords)
         pendingPlacement = .newTab
     }
 
@@ -3336,7 +3510,7 @@ final class AppModel: ObservableObject {
         case .serial(let controller):
             controller.suppressVendorDetection()
             store.setVendor(vendor, matching: controller.host)
-        case .local, .web, .files, .ping: break
+        case .local, .web, .files, .ping, .desktop: break
         }
         tab.highlightVendor = vendor
     }
@@ -3349,7 +3523,7 @@ final class AppModel: ObservableObject {
         switch tab.content {
         case .ssh(let controller): controller.suppressVendorDetection()
         case .serial(let controller): controller.suppressVendorDetection()
-        case .local, .web, .files, .ping: return
+        case .local, .web, .files, .ping, .desktop: return
         }
         tab.vendorManuallyChosen = true
         tab.highlightVendor = vendor
@@ -3361,7 +3535,7 @@ final class AppModel: ObservableObject {
     func deviceAddress(of tab: SessionTab) -> String? {
         switch tab.content {
         case .ssh(let controller): return controller.host.address
-        case .serial(let controller) where controller.isTelnet: return controller.host.address
+        case .serial(let controller) where controller.isTelnet && !controller.isShared: return controller.host.address
         default: return nil
         }
     }
@@ -3371,7 +3545,7 @@ final class AppModel: ObservableObject {
         switch tab.content {
         case .ssh, .serial:
             tab.highlightEnabled.toggle() // didSet records the new default
-        case .local, .web, .files, .ping:
+        case .local, .web, .files, .ping, .desktop:
             break
         }
     }
@@ -3639,13 +3813,13 @@ final class AppModel: ObservableObject {
             guard isMainWindow else { return event }
             switch (flags, characters) {
             case (.command, "w"):
-                MainActor.assumeIsolated { AppModel.shared.closeCurrentTab() }
+                MainActor.assumeIsolated { ConnectionCardView.took(event); AppModel.shared.closeCurrentTab() }
                 return nil
             case (.command, "t"):
-                MainActor.assumeIsolated { AppModel.shared.newLocalTab() }
+                MainActor.assumeIsolated { ConnectionCardView.took(event); AppModel.shared.newLocalTab() }
                 return nil
             case ([.command, .shift], "h"):
-                MainActor.assumeIsolated { AppModel.shared.toggleHighlightCurrent() }
+                MainActor.assumeIsolated { ConnectionCardView.took(event); AppModel.shared.toggleHighlightCurrent() }
                 return nil
             default:
                 return event

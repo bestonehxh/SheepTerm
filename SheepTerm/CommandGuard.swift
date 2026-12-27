@@ -119,6 +119,23 @@ public nonisolated enum CommandGuard {
     /// `do` in config mode, Junos `run`, a server's `sudo`.
     static let passThrough: Set<String> = ["do", "run", "sudo"]
 
+    /// The same on a server (6.2 (15)): programs and shell words that run the
+    /// command after them. Not for a switch, where they mean nothing.
+    static let shellWrappers: Set<String> = ["nohup", "env", "time", "exec", "nice", "command", "builtin", "setsid", "doas", "ionice", "stdbuf", "timeout", "eval",
+                                             // … and the shell's own words a command stands behind.
+                                             "if", "then", "elif", "else", "while", "until", "{"]
+    /// First words whose rest is free text on a switch, and the marks that
+    /// start a comment: with the family unknown such a line is not read as a
+    /// shell's (`description Power & Reboot schedule`).
+    static let freeText: Set<String> = ["description", "desc", "name", "banner", "remark", "comment", "location", "contact", "snmp-server"]
+    /// sudo's and systemctl's long flags whose value may be the next word.
+    static let longFlagsWithValue: Set<String> = ["--user", "--group", "--host", "--prompt", "--chdir", "--chroot", "--role", "--type", "--close-from",
+                                                  "--command-timeout", "--other-user", "--machine", "--message", "--when"]
+    /// `sh -c 'reboot'`: shells that run what follows their `-c`.
+    static let shells: Set<String> = ["sh", "bash", "zsh", "dash", "ksh", "ash", "su"]
+    /// Families whose prompt may be a shell's (`.auto`: not known yet).
+    static let shellVendors: Set<Vendor> = [.auto, .linux, .containers, .gaia]
+
     /// `/sbin/reboot`, `/usr/sbin/halt`: the program is what counts.
     static let binDirectories: Set<String> = ["bin", "sbin", "usr"]
 
@@ -131,39 +148,83 @@ public nonisolated enum CommandGuard {
     /// unknown — the family-only rules then stay quiet).
     static func match(_ command: String, prompt: String? = nil, vendor: Vendor = .auto) -> Rule? {
         let inConfig = prompt?.lowercased().contains("(config") ?? false
+        let shell = shellVendors.contains(vendor)
+        // While the family is not known the line is read both ways: as a
+        // switch does (abbreviations, no shell syntax) and as a shell does —
+        // where a program has no abbreviation, so `description core (rel 2)`
+        // is not a `reload`.
+        let exact = vendor == .auto
+        if exact {
+            for segment in segments(of: command) {
+                if let rule = match(words: segment, shell: false, exact: false, prompt: prompt, inConfig: inConfig, vendor: vendor) { return rule }
+            }
+        }
+        if exact, let first = command.lowercased().split(whereSeparator: \.isWhitespace).first,
+           freeText.contains(String(first)) || first.hasPrefix("!") || first.hasPrefix("#") { return nil }
         // `show run | i x; reload` — a server shell runs every part.
-        for segment in segments(of: command) {
-            var words = segment
-            while let first = words.first, passThrough.contains(first) {
+        for segment in segments(of: command, shell: shell) {
+            // The words as typed first: `exec shutdown` is FortiOS's own
+            // command as well as a shell running `shutdown`.
+            if let rule = match(words: segment, shell: shell, exact: exact, prompt: prompt, inConfig: inConfig, vendor: vendor) { return rule }
+            guard shell else { continue }
+            let inner = unwrapped(segment)
+            if inner != segment, let rule = match(words: inner, shell: shell, exact: exact, prompt: prompt, inConfig: inConfig, vendor: vendor) { return rule }
+        }
+        return nil
+    }
+
+    /// One command's words against the rules.
+    private static func match(words typed: [String], shell: Bool, exact: Bool, prompt: String?, inConfig: Bool, vendor: Vendor) -> Rule? {
+        var words = typed
+        while let first = words.first, passThrough.contains(shell ? program(first) : first) {
+            words.removeFirst()
+            // `sudo -n reboot`: the wrapper's own flags go with it —
+            // and the value of the ones that take one (`-u root`).
+            while let flag = words.first, flag.hasPrefix("-") {
                 words.removeFirst()
-                // `sudo -n reboot`: the wrapper's own flags go with it —
-                // and the value of the ones that take one (`-u root`).
-                while let flag = words.first, flag.hasPrefix("-") {
-                    words.removeFirst()
-                    if ["-u", "-g", "-h", "-p", "-c", "-r", "-t"].contains(flag), !words.isEmpty { words.removeFirst() }
-                }
+                if longFlagsWithValue.contains(flag), !words.isEmpty { words.removeFirst(); continue }
+                guard !flag.hasPrefix("--"), !words.isEmpty else { continue }
+                // `-iu root` too: the first letter that takes a value takes
+                // the rest of its cluster (`-uroot`), or the next word when
+                // nothing follows it.
+                let letters = flag.dropFirst()
+                // Case matters: `-h host` and `-p prompt`, but `-H` and `-P`
+                // alone (`segments` keeps a flag's case for this).
+                guard let value = letters.firstIndex(where: { "ughprtCDRTU".contains($0) }),
+                      letters.index(after: value) == letters.endIndex else { continue }
+                words.removeFirst()
             }
-            guard !words.isEmpty else { continue }
-            // RouterOS: `/system reboot` is `system reboot` from the root,
-            // and v7's `/sys/reb` the same words joined by slashes. A
-            // server's `/sbin/reboot` is the program at the end of the path.
-            if words[0].hasPrefix("/") { words[0].removeFirst() }
-            if words[0].contains("/") {
-                let parts = words[0].split(separator: "/").map(String.init)
-                if let first = parts.first, binDirectories.contains(first), let program = parts.last {
-                    words[0] = program
-                } else {
-                    words.replaceSubrange(0...0, with: parts)
-                }
-                guard !words.isEmpty else { continue }
+            if shell { words = unwrapped(words) }
+        }
+        guard !words.isEmpty else { return nil }
+        // RouterOS: `/system reboot` is `system reboot` from the root,
+        // and v7's `/sys/reb` the same words joined by slashes. A
+        // server's `/sbin/reboot` is the program at the end of the path.
+        if words[0].hasPrefix("/") { words[0].removeFirst() }
+        if words[0].contains("/") {
+            let parts = words[0].split(separator: "/").map(String.init)
+            if let first = parts.first, binDirectories.contains(first), let program = parts.last {
+                words[0] = program
+            } else {
+                words.replaceSubrange(0...0, with: parts)
             }
-            for rule in rules {
-                if let vendors = rule.vendors, !vendors.contains(vendor) { continue }
-                // Exec-only needs a prompt that says exec: a pasted IOS
-                // `show run` holds `boot system flash:…` config lines.
-                if rule.execOnly, prompt == nil || inConfig { continue }
-                if matches(rule, words) { return rule }
+            guard !words.isEmpty else { return nil }
+        }
+        // `systemctl --force reboot`: its flags stand before the verb.
+        if words[0] == "systemctl" {
+            while words.count > 1, words[1].hasPrefix("-") {
+                // `-H host`, `--machine web1`; `--host=…` holds its own.
+                let takesValue = (["-H", "-M"].contains(words[1]) || longFlagsWithValue.contains(words[1])) && words.count > 3
+                words.removeSubrange(1...(takesValue ? 2 : 1))
             }
+        }
+        words = words.map { $0.lowercased() }
+        for rule in rules {
+            if let vendors = rule.vendors, !vendors.contains(vendor) { continue }
+            // Exec-only needs a prompt that says exec: a pasted IOS
+            // `show run` holds `boot system flash:…` config lines.
+            if rule.execOnly, prompt == nil || inConfig { continue }
+            if matches(rule, words, exact: exact) { return rule }
         }
         return nil
     }
@@ -276,16 +337,70 @@ public nonisolated enum CommandGuard {
         }
     }
 
-    /// Lowercased words, split at `;`, `&&`, `||` and cut at a pipe.
-    static func segments(of command: String) -> [[String]] {
+    /// `nohup reboot`, `FOO=1 env -i nice -n 5 reboot`, `su -c reboot`: the
+    /// command those run (a server's shell).
+    private static func unwrapped(_ segment: [String]) -> [String] {
+        var words = segment
+        while let typed = words.first {
+            if typed.contains("="), !typed.hasPrefix("=") { words.removeFirst(); continue }
+            let first = program(typed)
+            // `su -c reboot`, `su -lc …`, `bash -c 'reboot'`; a shell with a
+            // file to run is that file's business.
+            if shells.contains(first) {
+                guard let flag = words.firstIndex(where: { $0 == "--command" || ($0.hasPrefix("-") && !$0.hasPrefix("--") && $0.hasSuffix("c")) }),
+                      // (`-o pipefail` has a value; su also takes a user name.)
+                      first == "su" || (1..<flag).allSatisfy({ words[$0].hasPrefix("-") || words[$0 - 1].hasSuffix("o") }) else { break }
+                words.removeFirst(flag + 1)
+                continue
+            }
+            guard shellWrappers.contains(first) else { break }
+            // `command -v reboot` only looks the program up.
+            if first == "command", words.count > 1, words[1].hasPrefix("-"), words[1].lowercased().contains("v") { return [] }
+            words.removeFirst()
+            while let flag = words.first, flag.hasPrefix("-") {
+                words.removeFirst()
+                // The flags that take a value of their own.
+                let takesValue = (first == "env" && ["-u", "-C"].contains(flag)) || (first == "doas" && ["-u", "-C"].contains(flag))
+                    || (first == "nice" && flag == "-n") || (first == "ionice" && ["-c", "-n"].contains(flag))
+                    || (first == "stdbuf" && ["-i", "-o", "-e"].contains(flag)) || (first == "timeout" && ["-k", "-s"].contains(flag))
+                    || (first == "exec" && flag == "-a")
+                if takesValue, !words.isEmpty { words.removeFirst() }
+            }
+            if first == "timeout", !words.isEmpty { words.removeFirst() }      // its duration
+        }
+        return words
+    }
+
+    /// `/usr/bin/env` → `env`; any other word is itself.
+    private static func program(_ word: String) -> String {
+        guard word.hasPrefix("/") else { return word }
+        let parts = word.split(separator: "/")
+        guard let first = parts.first, parts.count > 1, binDirectories.contains(String(first)) else { return word }
+        return String(parts.last!)
+    }
+
+    /// Lowercased words (a flag keeps its case), split at `;`, `&&`, `||` and cut at a pipe.
+    /// `shell`: also cut at a lone `&` and a pipe (the next program runs), a
+    /// `( )` where a command may stand, and drop the quotes around a word.
+    /// `$( )` and backquotes — inside double quotes too — are a line of their
+    /// own; the words around them stay one command.
+    static func segments(of command: String, shell: Bool = false) -> [[String]] {
         guard command.utf8.count <= 4096 else { return [] }
         var out: [[String]] = []
         var current: [String] = []
         var word = ""
         var skipping = false
+        var quote: Character?
+        /// The word had quotes: `""` is a word too (`sudo -p "" reboot`).
+        var quoted = false
+        /// Open brackets, innermost last: what the command around a `$( )` or
+        /// backquotes had so far; `.text` = a bracket that is only a letter.
+        enum Open { case text, group, substitution(close: Character, words: [String], word: String, skipping: Bool, quote: Character?) }
+        var open: [Open] = []
         func endWord() {
-            if !word.isEmpty, !skipping { current.append(word) }
+            if !word.isEmpty || quoted, !skipping { current.append(word) }
             word = ""
+            quoted = false
         }
         func endSegment() {
             endWord()
@@ -293,12 +408,67 @@ public nonisolated enum CommandGuard {
             current = []
             skipping = false
         }
-        var chars = Array(command.lowercased())
+        var chars = Array(command)
         chars.append(" ")
         var i = 0
         while i < chars.count {
             let c = chars[i]
             let next: Character? = i + 1 < chars.count ? chars[i + 1] : nil
+            if shell {
+                // `grep error\|reboot log`: the letter after a backslash is only a letter.
+                if c == "\\", quote != "'" {
+                    if i + 2 < chars.count, let next { word += next.lowercased() }
+                    i += 2
+                    continue
+                }
+                if let mark = quote, c == mark { quote = nil; i += 1; continue }
+                if quote != "'" {
+                    if case .substitution(let close, let words, let part, let skip, let outer)? = open.last, c == close, quote == nil {
+                        endSegment()
+                        open.removeLast()
+                        (current, word, skipping, quote) = (words, part, skip, outer)
+                        i += 1
+                        continue
+                    }
+                    if c == "`" || (c == "$" && next == "(") {
+                        open.append(.substitution(close: c == "`" ? "`" : ")", words: current, word: word, skipping: skipping, quote: quote))
+                        (current, word, skipping, quote, quoted) = ([], "", false, nil, false)
+                        i += c == "`" ? 1 : 2
+                        continue
+                    }
+                }
+                if quote == nil {
+                    if c == "\"" || c == "'" { quote = c; quoted = true; i += 1; continue }
+                    if c == "(" {
+                        // A subshell only where a command may start; after a
+                        // command's words it is text (`description HQ (er)`).
+                        if word.isEmpty, unwrapped(current).isEmpty {
+                            endSegment()
+                            open.append(.group)
+                            i += 1
+                            continue
+                        }
+                        open.append(.text)
+                    } else if c == ")" {
+                        // One that nothing opened is text (`1) reload`).
+                        if case .text? = open.last {
+                            open.removeLast()
+                        } else if case .group? = open.last {
+                            open.removeLast()
+                            endSegment()
+                            i += 1
+                            continue
+                        }
+                    }
+                    // `2>&1`, `&>` redirect: no command starts there.
+                    let redirect = c == "&" && (next == ">" || (i > 0 && chars[i - 1] == ">"))
+                    if (c == "&" && next != "&" && !redirect) || (c == "|" && next != "|") {
+                        endSegment()
+                        i += 1
+                        continue
+                    }
+                }
+            }
             if c == ";" || (c == "&" && next == "&") || (c == "|" && next == "|") {
                 endSegment()
                 if c != ";" { i += 1 }
@@ -310,19 +480,24 @@ public nonisolated enum CommandGuard {
             } else if c == " " || c == "\t" {
                 endWord()
             } else {
-                word.append(c)
+                word += word.hasPrefix("-") ? String(c) : c.lowercased()
             }
             i += 1
         }
         endSegment()
+        // Never closed: what stood before it still counts.
+        for case .substitution(_, let words, let part, _, _) in open {
+            (current, word) = (words, part)
+            endSegment()
+        }
         return out
     }
 
-    static func matches(_ rule: Rule, _ words: [String]) -> Bool {
+    static func matches(_ rule: Rule, _ words: [String], exact: Bool = false) -> Bool {
         guard words.count >= rule.words.count else { return false }
         for (index, spec) in rule.words.enumerated() {
             let typed = words[index]
-            guard typed.count >= spec.minimum, spec.full.hasPrefix(typed) else { return false }
+            guard exact ? typed == spec.full : typed.count >= spec.minimum && spec.full.hasPrefix(typed) else { return false }
         }
         let rest = words.dropFirst(rule.words.count)
         switch rule.arguments {
@@ -405,6 +580,13 @@ extension CommandGuard {
         parts.append(start..<chars.count)
         let every = Set(Vendor.allCases)
         var hit = parts.first { isDangerous(String(chars[$0]), anyOf: every) } ?? 0..<chars.count
+        // A server shell runs more parts than those: `a & reboot & b`,
+        // `yes | reboot`, `$(reboot)`.
+        var from = hit.lowerBound
+        for index in hit.lowerBound...hit.upperBound where index == hit.upperBound || "&|()`".contains(chars[index]) {
+            if isDangerous(String(chars[from..<index]), anyOf: every) { hit = from..<index; break }
+            from = index + 1
+        }
         // Without the blanks around it.
         while hit.lowerBound < hit.upperBound, chars[hit.lowerBound] == " " { hit = (hit.lowerBound + 1)..<hit.upperBound }
         while hit.upperBound > hit.lowerBound, chars[hit.upperBound - 1] == " " { hit = hit.lowerBound..<(hit.upperBound - 1) }

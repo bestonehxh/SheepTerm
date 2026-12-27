@@ -222,10 +222,10 @@ struct SelectionTests {
         #expect(s.text() == alphabet25)
     }
 
-    @Test("a middle row that continues into a wrapped row is not right-trimmed")
-    func wrappedRowKeepsItsBlanks() {
-        // A wide char at the right margin forces an early wrap, leaving a real
-        // blank in the middle of the logical line.
+    @Test("the cell a wide char left empty when it wrapped is not copied")
+    func wrappedRowLeavesOutTheWrapGap() {
+        // A wide char at the right margin forces an early wrap; the cell it
+        // left behind was never printed, so it is no space (6.2 (15)).
         let t = makeTerminal(cols: 6, rows: 4, scrollback: 20)
         t.feed("abcde漢fg")
         let b = t.buffer
@@ -233,9 +233,7 @@ struct SelectionTests {
         let s = Selection(terminal: t)
         s.begin(at: Position(line: 0, col: 0))
         s.extend(to: Position(line: 1, col: 3))
-        // Row 0 = "abcde" + one blank cell (the wide char did not fit) and is
-        // NOT trimmed; row 1 = "漢fg".
-        #expect(s.text() == "abcde 漢fg")
+        #expect(s.text() == "abcde漢fg")
     }
 
     @Test("a hard-broken row IS right-trimmed")

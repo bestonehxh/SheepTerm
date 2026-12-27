@@ -11,7 +11,8 @@ extension OutputExport {
         var rows: [(text: String, wrapped: Bool)] = []
         rows.reserveCapacity(buffer.lineCount)
         for line in buffer.firstLine...buffer.lastLine {
-            rows.append(buffer.row(line: line).map { ($0.string(trimRight: false), $0.wrapped) } ?? ("", false))
+            let next = line < buffer.lastLine ? buffer.row(line: line + 1) : nil
+            rows.append(buffer.row(line: line).map { (buffer.partText($0, next: next), $0.wrapped) } ?? ("", false))
         }
         return rows
     }

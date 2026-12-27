@@ -121,6 +121,8 @@ extension TerminalView {
             super.mouseMoved(with: event)
             return
         }
+        // The first responder hears of moves over what lies on it too (another pane's login card).
+        if let content = window?.contentView, let top = (content.superview ?? content).hitTest(event.locationInWindow), !top.isDescendant(of: self) { return }
         let point = convert(event.locationInWindow, from: nil)
         reportMouse(event: event, button: .none, action: .motion, at: point)
     }

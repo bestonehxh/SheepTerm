@@ -187,6 +187,8 @@ nonisolated final class SSHWorker: Sendable {
         /// username for a key-authenticated session, so every reconnect —
         /// including an unattended automatic one — put the prompt back up.
         var onUsernameResolved: (@Sendable (String) -> Void)?
+        /// The device (never a jump host) took the login, by whatever method. The shell may still be refused.
+        var onLoggedIn: (@Sendable () -> Void)?
         /// Set when the user dismissed a credential prompt. Reported apart
         /// from a real authentication failure so auto-reconnect does not
         /// re-raise the same prompt three times.
@@ -216,6 +218,10 @@ nonisolated final class SSHWorker: Sendable {
     var onUsernameResolved: (@Sendable (String) -> Void)? {
         get { state.withLock { $0.onUsernameResolved } }
         set { state.withLock { $0.onUsernameResolved = newValue } }
+    }
+    var onLoggedIn: (@Sendable () -> Void)? {
+        get { state.withLock { $0.onLoggedIn } }
+        set { state.withLock { $0.onLoggedIn = newValue } }
     }
     private var authCancelled: Bool {
         get { state.withLock { $0.authCancelled } }
@@ -374,6 +380,17 @@ nonisolated final class SSHWorker: Sendable {
                 _ = Darwin.write(state.wakeFD, &byte, 1)
             }
         }
+    }
+
+    /// A login question is going up: what was typed before it was meant for the question, and the shell must not get it as a
+    /// command after the login. A paste being paced hears of it.
+    func dropPendingInput() {
+        let discarded: (@Sendable () -> Void)? = state.withLock { state in
+            guard !state.pendingWrites.isEmpty else { return nil }
+            state.pendingWrites.removeAll()
+            return state.onInputDiscarded
+        }
+        discarded?()
     }
 
     /// Input accepted and not yet handed to the channel: a ZMODEM send
@@ -688,6 +705,7 @@ nonisolated final class SSHWorker: Sendable {
             }
             return
         }
+        onLoggedIn?()
 
         let connection = SSHConnection(transport: link.transport)
         // Messages that arrived with (or right after) USERAUTH_SUCCESS belong
@@ -2419,7 +2437,8 @@ nonisolated final class SSHWorker: Sendable {
         var configuredPasswordSent = false
         /// The configured password was refused: the app forgets it (once).
         func configuredPasswordRefused() {
-            guard passwordIsConfigured, configuredPasswordSent else { return }
+            // Accepted as one factor of several: what was refused is the code.
+            guard passwordIsConfigured, configuredPasswordSent, passwordToSave == nil else { return }
             passwordIsConfigured = false
             configuredRefusedThisRun.append(side)
             onConfiguredPasswordRefused?(side)
@@ -2786,6 +2805,11 @@ nonisolated final class SSHWorker: Sendable {
                 return
             case .data(let id, let bytes) where ports.owns(id):
                 try? ports.received(id, bytes, connection: connection)
+                return
+            case .extendedData(let id, let bytes) where ports.owns(id):
+                // Not the forwarded stream, but it used the window: give it
+                // back, or enough of it stalls the forward (6.2 (15)).
+                try? connection.consumed(id, bytes.count)
                 return
             case .remoteForwardReply(let token, let success, let port):
                 ports.remoteForwardReply(token: token, success: success, port: port)

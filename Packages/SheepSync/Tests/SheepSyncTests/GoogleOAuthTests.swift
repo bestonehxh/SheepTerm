@@ -51,7 +51,7 @@ final class GoogleOAuthTests: XCTestCase {
         let ok = #"{"access_token":"ya29","expires_in":3599,"refresh_token":"1//r","id_token":"h.\#(claims).s"}"#
         let answer = try GoogleOAuth.parseTokenResponse(Data(ok.utf8), status: 200)
         XCTAssertEqual(answer, .init(accessToken: "ya29", expiresIn: 3599, refreshToken: "1//r", email: "sheep@example.com",
-                                      picture: URL(string: "https://lh3.googleusercontent.com/a/x=s96-c")))
+                                      picture: URL(string: "https://lh3.googleusercontent.com/a/x=s96-c"), idToken: "h.\(claims).s"))
         XCTAssertThrowsError(try GoogleOAuth.parseTokenResponse(Data(#"{"error":"invalid_grant"}"#.utf8), status: 400)) {
             XCTAssertEqual($0 as? GoogleOAuth.OAuthError, .invalidGrant)
         }

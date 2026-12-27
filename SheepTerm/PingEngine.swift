@@ -163,6 +163,12 @@ nonisolated func parsePingLine(_ rawLine: String, address: String, headerIP: Str
         return nil
     }
 
+    // The packet ping could not send still gets its own "Request timeout" line
+    // (seen live: `ping -D -s 2000`): counting both doubled the loss (6.2
+    // (15)). ping6 prints no such line, so its error stays the verdict.
+    // Its reason goes with that verdict (`pingVerdict`).
+    if t.hasPrefix("ping: sendto:") { return nil }
+
     if t.hasPrefix("ping:") || t.hasPrefix("ping6:") || t.hasPrefix("usage:") {
         return .result(PingResult(isSuccess: false, resolvedIP: headerIP, latency: nil, message: t))
     }
@@ -265,10 +271,18 @@ nonisolated struct PingLossLedger {
     }
 }
 
+/// A lost packet says why when ping could not even send it (`ping: sendto: No
+/// route to host`, then the packet's own timeout line).
+nonisolated func pingVerdict(_ result: PingResult, sendError: String?) -> PingResult {
+    guard !result.isSuccess, let sendError else { return result }
+    return PingResult(isSuccess: false, resolvedIP: result.resolvedIP, latency: nil, message: sendError)
+}
+
 private nonisolated final class PingStreamState: @unchecked Sendable {
     private let lock = NSLock()
     private var lastVerdict = ContinuousClock.now
     private var header = ""
+    private var sendError: String?
     /// IPv6 only: ping6 does not report a lost packet.
     private var ledger: PingLossLedger?
 
@@ -294,6 +308,18 @@ private nonisolated final class PingStreamState: @unchecked Sendable {
     func overdueLosses() -> Int {
         lock.lock(); defer { lock.unlock() }
         return ledger?.overdue(now: Self.now()) ?? 0
+    }
+
+    /// `result` with the reason ping gave just before it, once.
+    func verdict(_ result: PingResult) -> PingResult {
+        lock.lock(); defer { lock.unlock() }
+        defer { sendError = nil }
+        return pingVerdict(result, sendError: sendError)
+    }
+
+    func noteSendError(_ line: String) {
+        guard line.hasPrefix("ping: sendto:") else { return }
+        lock.lock(); sendError = line; lock.unlock()
     }
 
     func lossResult(for address: String) -> PingResult {
@@ -374,9 +400,9 @@ private nonisolated final class PingLineReader: @unchecked Sendable {
             case .result(let result):
                 state.markVerdict()
                 for _ in 0..<state.losses(before: line, isSuccess: result.isSuccess) { onResult(state.lossResult(for: address)) }
-                onResult(result)
+                onResult(state.verdict(result))
             case nil:
-                break
+                state.noteSendError(line)
             }
         }
     }

@@ -37,6 +37,15 @@ final class VaultCryptoTests: XCTestCase {
         XCTAssertNil(decoded.wrappedKey.range(of: key.withUnsafeBytes { Data($0) }))
     }
 
+    /// Set with the end of a pasted line, by a version whose fields kept it.
+    func testAPassphraseSetWithALineEndIsOpenedWithoutIt() throws {
+        let (file, key) = try VaultKeyFile.create(passphrase: "correct horse\n", iterations: 1000)
+        for typed in ["correct horse", "correct horse\n"] {
+            XCTAssertEqual(try file.unwrap(passphrase: typed).withUnsafeBytes { Data($0) }, key.withUnsafeBytes { Data($0) })
+        }
+        XCTAssertThrowsError(try file.unwrap(passphrase: "correct horsE")) { XCTAssertEqual($0 as? VaultCryptoError, .wrongPassphrase) }
+    }
+
     func testRewrapKeepsTheKeyAndDropsTheOldPassphrase() throws {
         let (file, key) = try VaultKeyFile.create(passphrase: "old", iterations: 1000)
         let moved = try file.rewrapped(key, newPassphrase: "new")

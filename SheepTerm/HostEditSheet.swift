@@ -189,8 +189,8 @@ struct HostEditSheet: View {
                             .foregroundStyle(Theme.destructive)
                     }
                 }
-                if original.kind == .ssh {
-                    AuthMethodRow(method: $authMethod)
+                if hasLogin {
+                    if original.kind == .ssh { AuthMethodRow(method: $authMethod)
                         .onChange(of: authMethod) { _, method in
                             if method == .agent { credentialSelection = nil }
                             if method == .key, let id = credentialSelection,
@@ -200,12 +200,12 @@ struct HostEditSheet: View {
                             if method == .key, credentialSelection == nil {
                                 credentialSelection = AuthMethodRow.credentials(model.credentialStore.credentials, for: .key).first?.id
                             }
-                        }
+                        } }
                     if authMethod != .agent {
                         FormPopup(selection: $credentialSelection,
                                   items: (authMethod == .key ? [] : [.option(String(localized: "None (enter manually)"), nil)])
                                       + AuthMethodRow.credentials(model.credentialStore.credentials, for: authMethod).map {
-                                      .option("\($0.name) (\($0.username))", $0.id)
+                                      .option($0.menuLabel, $0.id)
                                   })
                             .formRow("Credential")
                         if authMethod == .key, AuthMethodRow.credentials(model.credentialStore.credentials, for: .key).isEmpty {
@@ -253,7 +253,7 @@ struct HostEditSheet: View {
                 }
                 if original.kind == .ssh, isJumpServer {
                     ReachesRow(reaches: $reaches, groups: model.store.groups, addBehind: $addBehind)
-                } else if OptimizationPlan.Feature.isOn(.deviceFamilies) {
+                } else if !original.kind.isRemoteDesktop, OptimizationPlan.Feature.isOn(.deviceFamilies) {
                 FormPopup(selection: $vendor, items: Vendor.allCases.map { .option($0.localizedLabel, $0) })
                     .formRow("Device family")
                     .help("Picks the highlight rules. Auto colours only what every device shares — addresses, masks, MACs, VLAN ids, up/down. Naming the family adds its port names and reads its state words the way that platform means them.")
@@ -262,8 +262,10 @@ struct HostEditSheet: View {
                 if OptimizationPlan.Feature.isOn(.environmentTags) || environment != nil {
                     EnvironmentRow(environment: $environment)
                 }
-                Toggle("Don't Log", isOn: $noLog)
-                    .help("This host never writes a session log, even with Log Sessions to File on.")
+                if !original.kind.isRemoteDesktop {
+                    Toggle("Don't Log", isOn: $noLog)
+                        .help("This host never writes a session log, even with Log Sessions to File on.")
+                }
                 if original.kind == .ssh {
                     // Shown only for a family with a pager-off command
                     // (5.0 (59), the user: a greyed row under Auto or FortiOS
@@ -323,14 +325,16 @@ struct HostEditSheet: View {
             // Only when this sheet can show a password field. Editing a
             // serial host is Name + Device path — taking the user's input
             // source away there just stops them naming a switch in Thai.
-            guard original.kind == .ssh else { return }
+            guard hasLogin else { return }
             AuthPrompt.forceASCIIKeyboard()
         }
     }
 
     /// SSH and telnet: a host name and a TCP port. Telnet has no login of
     /// its own (the device asks in the stream), so it stops there.
-    private var hasTCPEndpoint: Bool { original.kind == .ssh || original.kind == .telnet }
+    private var hasTCPEndpoint: Bool { original.kind == .ssh || original.kind == .telnet || original.kind.isRemoteDesktop }
+    /// Kinds that log in with a user and a password of ours: they share the credential rows.
+    private var hasLogin: Bool { original.kind == .ssh || original.kind.isRemoteDesktop }
 
     /// the SSH connect needs a TCP port — reject values it can't
     /// represent instead of trapping at connect time.
@@ -382,18 +386,20 @@ struct HostEditSheet: View {
         // almost never carries an "@" or a ":", "almost never" is not a reason
         // to run a target parser over it.
         guard hasTCPEndpoint else { return (trimmedAddress, nil, nil) }
-        let raw = trimmedAddress
+        // A link of this kind (`ssh://admin@10.0.0.1:2222`) is the host in it.
+        guard let raw = ConnectParser.target(trimmedAddress, scheme: original.kind.rawValue),
+              raw.isEmpty == trimmedAddress.isEmpty else { return nil }
         // "@" belongs in this list too. Without it `admin@10.0.0.1` typed here
         // was saved whole as the address and could never connect, while the
         // Quick Connect box beside it took the same text apart — the last of
         // the "two doors, different rules" this parser exists to close.
-        guard raw.contains(":") || raw.contains("[") || raw.contains("@") else {
+        guard raw.contains(":") || raw.contains("[") || raw.contains("@") || raw.contains("/") else {
             return (raw, nil, nil)
         }
-        guard let parsed = ConnectParser.parse(raw, requireHostShape: false) else { return nil }
+        guard let parsed = ConnectParser.parse(raw, requireHostShape: false, lowestPort: original.kind.lowestPort) else { return nil }
         // ConnectParser fills in 22 when no port was typed.
         return (parsed.address,
-                parsed.port == 22 && !raw.hasSuffix(":22") ? nil : parsed.port,
+                parsed.port == 22 && !ConnectParser.typedPort(raw) ? nil : original.kind.port(typed: parsed.port, in: raw),
                 parsed.username.isEmpty ? nil : parsed.username)
     }
 
@@ -442,8 +448,8 @@ struct HostEditSheet: View {
         // text should also refuse it the same way.
         if trimmedAddress.hasSuffix("@") { return String(localized: "Host is missing after the “@”") }
         guard splitAddress != nil else {
-            return trimmedAddress.contains(":") ? String(localized: "Port after “:” must be 1-65535")
-                                                : String(localized: "Host is not a valid address")
+            return trimmedAddress.contains(":") && !trimmedAddress.contains("/")
+                ? String(localized: "Port after “:” must be 1-65535") : String(localized: "Host is not a valid address")
         }
         return nil
     }
@@ -512,14 +518,20 @@ struct HostEditSheet: View {
                 // The trimmed username, like the host's: an untrimmed one
                 // would be stored in the credential and inherited by every
                 // host that later picks it.
-                let credentialName = effectiveUsername.isEmpty
-                    ? host.address : "\(effectiveUsername)@\(host.address)"
                 let credential = model.credentialStore.add(
-                    name: credentialName,
+                    name: PasswordsPlan.name(user: effectiveUsername, host: host.address),
                     username: effectiveUsername,
                     password: password
                 )
                 host.credentialID = credential.id
+            }
+        case .rdp, .vnc:
+            host.vendor = original.vendor
+            host.port = parsedPort ?? original.kind.defaultPort
+            host.credentialID = HostFormPlan.liveSelection(credentialSelection, in: model.credentialStore.credentials)
+            if HostFormPlan.savesTypedPassword(password, method: .automatic, credentialResolves: selectedCredential != nil) {
+                host.credentialID = model.credentialStore.add(name: PasswordsPlan.name(user: effectiveUsername, host: host.address),
+                                                              username: effectiveUsername, password: password).id
             }
         case .telnet:
             host.port = parsedPort ?? Host.defaultTelnetPort

@@ -117,6 +117,15 @@ public nonisolated struct AIConversation: Equatable, Sendable {
 
     public func isCurrent(turn: UUID) -> Bool { running && self.turn == turn }
 
+    /// The same chat in the tab that replaces this one on a reconnect. The
+    /// attach mark counts rows of the OLD terminal, so it does not go along.
+    public func carriedOver() -> AIConversation {
+        var c = self
+        c.attachMark = nil
+        c.notice = nil
+        return c
+    }
+
     /// Provider switch: a new conversation that keeps the draft and the
     /// chips (and so the chat identity they were attached to).
     public func switchingProvider(to provider: AIProvider) -> AIConversation {
@@ -172,6 +181,29 @@ public nonisolated struct AIRunBook<Run: AnyObject> {
     }
 
     public var sessions: [UUID] { Array(runs.keys) }
+
+    /// The tab reconnected: its run goes on under the successor's id.
+    public mutating func move(from old: UUID, to new: UUID) {
+        if let run = runs.removeValue(forKey: old) { runs[new] = run }
+    }
+}
+
+/// A reconnect gives a tab a NEW session id; a run (or a masking job) started
+/// before it still names the old one (6.2 (15)). This is where the old id leads.
+public nonisolated struct AISessionMoves {
+    private var next: [UUID: UUID] = [:]
+
+    public init() {}
+
+    public mutating func move(from old: UUID, to new: UUID) {
+        for (key, value) in next where value == old { next[key] = new }
+        next[old] = new
+    }
+
+    public func current(_ session: UUID) -> UUID { next[session] ?? session }
+
+    /// The tab is gone: nothing leads to it any more.
+    public mutating func prune(keeping live: Set<UUID>) { next = next.filter { live.contains($0.value) } }
 }
 
 /// Streamed text waiting to reach the conversation. Deltas arrive dozens of
@@ -208,6 +240,10 @@ public nonisolated struct AIDeltaBuffer {
 
     /// New Chat / provider switch / closed session: the text is not wanted.
     public mutating func drop(_ session: UUID) { pending.removeValue(forKey: session) }
+
+    public mutating func move(from old: UUID, to new: UUID) {
+        if let text = pending.removeValue(forKey: old) { pending[new] = text }
+    }
 
     public var isEmpty: Bool { pending.isEmpty }
 }

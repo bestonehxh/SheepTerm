@@ -12,163 +12,269 @@ struct BroadcastSheet: View {
 
     @State private var text: String
 
-    /// `text`: what the box starts with (the off-screen picture; empty in the app).
-    init(text: String = "") { _text = State(initialValue: text) }
-    @State private var ticked: Set<UUID> = []
+    /// `text`, `samples`: what the box starts with and tabs to list instead of
+    /// the open ones (the off-screen picture; neither in the app).
+    init(text: String = "", samples: [BroadcastPlan.Candidate]? = nil) {
+        _text = State(initialValue: text)
+        self.samples = samples
+        _ticked = State(initialValue: Set((samples ?? []).dropLast().map(\.id)))
+    }
+    private let samples: [BroadcastPlan.Candidate]?
+    @State private var pickingSnippet = false
+    /// As ticked: read through `ticks`, which follows a tab's reconnect.
+    @State private var ticked: Set<UUID>
+    /// Every tab that has been in the list since the sheet opened.
+    @State private var seen: Set<UUID> = []
+    /// Bumped when an open tab connects, drops or is renamed: the tabs are
+    /// their own observable objects, and the list is read from them.
+    @State private var tabChanges = 0
     @State private var lastReport: String?
+    /// Tabs still taking an earlier Send's lines (`AppModel.takingLines`).
+    @State private var busy: Set<UUID> = []
     @State private var variablesRequest: SnippetVariablesRequest?
 
     private var candidates: [BroadcastPlan.Candidate] {
-        model.tabs.map { tab in
+        _ = tabChanges
+        return samples ?? model.tabs.map { tab in
             let kind: ConnectionKind
             switch tab.content {
             case .local: kind = .local
             case .ssh: kind = .ssh
-            case .serial(let c): kind = c.isTelnet ? .telnet : .serial
-            case .web, .files, .ping: kind = .web
+            case .serial(let c): kind = c.isShared ? .web : (c.isTelnet ? .telnet : .serial)
+            case .web, .files, .ping, .desktop: kind = .web
             }
-            return BroadcastPlan.Candidate(id: tab.id, title: tab.title, kind: kind, status: tab.statusInfo)
+            return BroadcastPlan.Candidate(id: tab.id, title: tab.title, kind: kind, status: tab.statusInfo, willReconnect: tab.reconnectPending && model.autoReconnect)
         }
     }
 
     private var eligible: [BroadcastPlan.Candidate] { BroadcastPlan.eligible(candidates) }
 
-    /// Eight lines of 12 pt monospaced text and the box's own padding.
-    static let boxHeight: CGFloat = 8 * 15 + 14
-
-    private var targets: [UUID] { BroadcastPlan.targets(ticked, among: candidates) }
+    private var ticks: Set<UUID> { BroadcastPlan.following(ticked, model.sessionMoves) }
+    private var targets: [UUID] { BroadcastPlan.targets(ticks, among: candidates) }
     private var overLimit: Bool { !BroadcastPlan.withinLimits(BroadcastPlan.lines(text)) }
-    private var canSend: Bool { !targets.isEmpty && !BroadcastPlan.lines(text).isEmpty && !overLimit }
+    private var canSend: Bool { !BroadcastPlan.targets(ticks, among: candidates, busy: busy).isEmpty && !BroadcastPlan.lines(text).isEmpty && !overLimit }
 
+    /// Flat (the owner: "ต้องการมินิมอล"): one thin row with the title and
+    /// the buttons, then the commands in a small terminal (`CommandBox`) and the
+    /// tabs they go to. No lines, no footer. The tabs' column is only there when there is one.
+    /// Return is a new line, ⌘Return (or the button) sends.
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
+        VStack(spacing: 0) {
+            HStack(spacing: 2) {
+                SheetBarButton(symbol: "xmark", name: "Done") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
                 Text("Broadcast to Tabs")
-                    .font(.headline)
-                Text("Types each line, then Return, into every ticked tab. Only connected SSH and serial tabs are listed; local shells are not.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            // A box of lines, like Safe Paste's review (6.1 (51), the owner:
-            // "ช่องมีบรรทัดเดียว ทำแบบ Safe Paste ได้มั้ย"): Return is a new
-            // line, ⌘Return (or the button) sends.
-            ZStack(alignment: .topLeading) {
-                CommandLinesView(text: $text, onCancel: { dismiss() })
-                if text.isEmpty {
-                    Text(verbatim: "show clock")
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(.tertiary)
-                        .padding(.leading, 5)
-                        .allowsHitTesting(false)
-                }
-            }
-            .padding(6)
-            .frame(height: Self.boxHeight)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Theme.well))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.ink.opacity(0.12), lineWidth: 1))
-
-            if eligible.isEmpty {
-                Text("No connected SSH or serial tab to send to.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 12)
-            } else {
-                HStack {
-                    Button("Tick All") { ticked = Set(eligible.map(\.id)) }
-                    Button("Tick None") { ticked.removeAll() }
-                        .disabled(ticked.isEmpty)
-                    // Split panes: the sessions side by side in the current tab.
-                    if let panes = model.selectedWorkspace?.sessions, panes.count > 1 {
-                        Button("Tick This Tab's Panes") {
-                            ticked = Set(eligible.map(\.id)).intersection(panes)
-                        }
+                    .fontWeight(.semibold)
+                    .lineLimit(1)
+                    .padding(.horizontal, 4)
+                    .help("Types each line, then Return, into every ticked tab. Only connected SSH and serial tabs are listed; local shells are not.")
+                Group {
+                    if overLimit {
+                        Text("Safe Paste Limit").foregroundStyle(.red)
+                    } else if let lastReport {
+                        Text(lastReport).foregroundStyle(.secondary)
                     }
-                    Spacer()
-                    Text("\(targets.count) of \(eligible.count) selected")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
                 }
-                List {
-                    ForEach(eligible, id: \.id) { tab in
-                        Toggle(isOn: Binding(
-                            get: { ticked.contains(tab.id) },
-                            set: { on in if on { ticked.insert(tab.id) } else { ticked.remove(tab.id) } }
-                        )) {
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(tab.title)
-                                Text(StatusInfoDisplay.text(tab.status) ?? "")
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                .lineLimit(1)
+                Spacer(minLength: 0)
+                if !model.snippetStore.snippets.isEmpty {
+                    SheetBarButton(symbol: "text.badge.plus", name: "Insert Snippet") { pickingSnippet = true }
+                        .popover(isPresented: $pickingSnippet, arrowEdge: .bottom) {
+                            SnippetPickList(snippets: model.snippetStore.snippets) { snippet in
+                                text = BroadcastPlan.inserting(snippet.text, into: text)
+                                pickingSnippet = false
                             }
+                            .frame(width: 320, height: 160)
                         }
-                    }
                 }
-                .frame(height: min(CGFloat(eligible.count) * 40 + 20, 240))
-            }
-
-            HStack {
-                if overLimit {
-                    Text("Safe Paste Limit")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.red)
-                } else if let lastReport {
-                    Text(lastReport)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Send") { send() }
+                SheetBarButton(symbol: "paperplane.fill", name: "Send", lit: true) { send() }
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(!canSend)
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
+            }
+            .sheetBar()
+            HStack(spacing: 0) {
+                CommandBox(text: $text,
+                           example: eligible.isEmpty ? String(localized: "No connected SSH or serial tab to send to.") : "show clock",
+                           onCancel: { dismiss() })
+                    .padding(.init(top: 2, leading: 8, bottom: 8, trailing: 8))
+                if !eligible.isEmpty {
+                    targetList.frame(width: 150).padding(.trailing, 4)
+                }
             }
         }
-        .padding(20)
-        .frame(width: 520)
+        .resizableSheet(min: CGSize(width: 380, height: 140), ideal: CGSize(width: 500, height: 200))
         .sheepSheetChrome()
+        .background {
+            ForEach(model.tabs) { tab in TabWatch(tab: tab) { tabChanges += 1 } }
+        }
+        .onChange(of: eligible.map(\.id), initial: true) { _, now in
+            ticked = BroadcastPlan.ticks(ticks, seen: seen, now: now, coming: candidates.contains(where: \.isComing))
+            seen.formUnion(now)
+        }
+        // A run's end is nobody's published change.
+        .task {
+            while !Task.isCancelled {
+                let now = model.takingLines
+                if now != busy { busy = now }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
         .sheet(item: $variablesRequest) { request in
             SnippetVariablesSheet(request: request)
         }
     }
 
+    private struct TabWatch: View {
+        @ObservedObject var tab: SessionTab
+        let changed: () -> Void
+
+        var body: some View {
+            Color.clear
+                .onChange(of: tab.statusInfo) { changed() }
+                .onChange(of: tab.title) { changed() }
+        }
+    }
+
+    /// One tick for the "all" box: SwiftUI draws the dash when they differ.
+    private struct Tick { let on: Binding<Bool> }
+
+    private func tick(_ id: UUID) -> Binding<Bool> {
+        Binding(get: { ticks.contains(id) },
+                set: { on in ticked = on ? ticks.union([id]) : ticks.subtracting([id]) })
+    }
+
+    /// Where the lines go: a round tick and the name; a tab that is left out
+    /// is dimmed. The first row ticks them all.
+    private var targetList: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                Toggle(sources: eligible.map { Tick(on: tick($0.id)) }, isOn: \.on) {
+                    // The sentence does not fit the column in every language.
+                    ViewThatFits(in: .horizontal) {
+                        Text("\(targets.count) of \(eligible.count) selected")
+                        Text(verbatim: "\(targets.count) / \(eligible.count)")
+                            .accessibilityLabel("\(targets.count) of \(eligible.count) selected")
+                    }
+                    .font(.system(size: 11))
+                }
+                .toggleStyle(HostTickStyle(quiet: true))
+                .help(targets.count == eligible.count ? "Tick None" : "Tick All")
+                // Split panes: the sessions side by side in the current tab.
+                if let panes = model.selectedWorkspace?.sessions, panes.count > 1 {
+                    Button { ticked = Set(eligible.map(\.id)).intersection(panes) } label: { Image(systemName: "rectangle.split.2x1") }
+                        .buttonStyle(ChromeIconButtonStyle(width: 22, height: 18))
+                        .help("Tick This Tab's Panes")
+                }
+            }
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(eligible, id: \.id) { tab in
+                        Toggle(isOn: tick(tab.id)) { Text(tab.title).font(.system(size: 12)) }
+                            .toggleStyle(HostTickStyle())
+                            .help(StatusInfoDisplay.text(tab.status) ?? "")
+                    }
+                }
+                .padding(.bottom, 6)
+            }
+        }
+        .padding(.top, 2)
+    }
+
+    /// A whole row to click, with the pointer's soft box behind it.
+    private struct HostTickStyle: ToggleStyle {
+        /// The "all" row: no colour of its own.
+        var quiet = false
+
+        func makeBody(configuration: Configuration) -> some View {
+            let lit = configuration.isOn || configuration.isMixed
+            Button { configuration.isOn.toggle() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: configuration.isMixed ? "minus.circle.fill" : (lit ? "checkmark.circle.fill" : "circle"))
+                        .font(.system(size: 12))
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(lit ? Color.white : Theme.dimText.opacity(0.7),
+                                         quiet ? Theme.dimText.opacity(0.7) : Theme.accent)
+                    configuration.label
+                        .lineLimit(1)
+                        .foregroundStyle(lit && !quiet ? Theme.tabText : Theme.dimText)
+                    Spacer(minLength: 0)
+                }
+            }
+            .buttonStyle(RowStyle())
+        }
+    }
+
+    private struct RowStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.modifier(RowBox(pressed: configuration.isPressed))
+        }
+    }
+
+    private struct RowBox: ViewModifier {
+        let pressed: Bool
+        @State private var hovering = false
+
+        func body(content: Content) -> some View {
+            content
+                .padding(.horizontal, 6)
+                .frame(height: 22)
+                .background(Theme.ink.opacity(pressed ? 0.14 : (hovering ? 0.07 : 0)),
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .contentShape(Rectangle())
+                .onHover { hovering = $0 }
+        }
+    }
+
     private func send() {
-        guard canSend else { return }
+        // One press, one Send: ⌘Return held down repeats.
+        if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
+        busy = model.takingLines
+        guard !overLimit, !BroadcastPlan.targets(ticks, among: candidates, busy: busy).isEmpty else { return }
         // {{name}} / {{name=default}} in the lines: ask once, then the same
         // text goes to every ticked tab. The template is what would be sent
         // (controls out, blank lines gone).
         let template = BroadcastPlan.lines(text).joined(separator: "\n")
-        let targets = ticked
-        let tabs = candidates
-        let model = model
+        guard !template.isEmpty else { return }
+        let chosen = ticks
         if SnippetVariables.hasPlaceholders(template) {
+            // The ticks are the ones at Send; which of those tabs is still
+            // connected is looked up when the values are in.
             variablesRequest = SnippetVariablesRequest(title: String(localized: "Broadcast"), template: template) { filled in
-                report(Self.dispatch(filled, to: targets, among: tabs, model: model))
+                dispatch(filled, to: chosen)
             }
             return
         }
-        report(Self.dispatch(template, to: targets, among: tabs, model: model))
+        dispatch(template, to: chosen)
     }
 
     /// One line: the old Send. Several: each tab paces them itself
-    /// (`AppModel.broadcastLines`). nil = nothing went (cancelled, no target).
-    private static func dispatch(_ text: String, to ticked: Set<UUID>, among tabs: [BroadcastPlan.Candidate], model: AppModel) -> String? {
-        let lines = BroadcastPlan.lines(text)
-        let ids = BroadcastPlan.targets(ticked, among: tabs)
-        guard !lines.isEmpty, !ids.isEmpty, BroadcastPlan.withinLimits(lines),
-              let confirmed = confirmDangerous(lines, to: ids, model: model) else { return nil }
+    /// (`AppModel.broadcastLines`). Only a tab that took the (first) line is
+    /// counted; one still taking an earlier Send's lines gets nothing.
+    private func dispatch(_ text: String, to chosen: Set<UUID>) {
+        let lines = BroadcastPlan.lines(text), tabs = candidates, model = model
+        guard !lines.isEmpty else { return }
+        let asked = BroadcastPlan.following(chosen, model.sessionMoves)
+        let ids = BroadcastPlan.targets(asked, among: tabs, busy: model.takingLines)
+        guard !ids.isEmpty else { report(0, of: asked); return }
+        guard BroadcastPlan.withinLimits(lines),
+              let confirmed = Self.confirmDangerous(lines, to: ids, model: model) else { return }
         if lines.count == 1 {
-            return sentReport(model.broadcast(BroadcastPlan.sends(text: lines[0], to: ticked, among: tabs), confirmed: confirmed))
+            report(model.broadcast(BroadcastPlan.sends(text: lines[0], to: Set(ids), among: tabs), confirmed: confirmed), of: asked)
+            return
         }
-        return String(localized: "\(lines.count) lines") + " · " + sentReport(model.broadcastLines(lines, to: ids))
+        let started = model.broadcastLines(lines, to: ids)
+        busy = model.takingLines
+        // After the turn in which each tab's pacer sends its first line.
+        DispatchQueue.main.async {
+            report(model.takingLines.intersection(started).count, of: asked, lines: lines.count)
+        }
     }
 
-    private static func sentReport(_ count: Int) -> String {
-        String(localized: "Sent to \(count) tabs")
+    private func report(_ sent: Int, of asked: Set<UUID>, lines: Int = 1) {
+        busy = model.takingLines
+        guard !BroadcastPlan.keepsReport(sent: sent, asked: asked, running: busy) else { NSSound.beep(); return }
+        let tabs = String(localized: "Sent to \(sent) tabs")
+        lastReport = lines > 1 ? String(localized: "\(lines) lines") + " · " + tabs : tabs
     }
 
     /// Danger Command Guard, once for every ticked tab instead of a
@@ -190,88 +296,5 @@ struct BroadcastSheet: View {
         alert.addButton(withTitle: String(localized: "Cancel"))   // default: Return cancels
         alert.addButton(withTitle: String(localized: "Send")).hasDestructiveAction = true
         return alert.sheepStyled().runModal() == .alertSecondButtonReturn ? true : nil
-    }
-
-    private func report(_ text: String?) { if let text { lastReport = text } }
-}
-
-/// The Broadcast box: plain text exactly as typed (6.1 (52)). SwiftUI's
-/// `TextEditor` is an NSTextView with the system's substitutions ON — it
-/// turned `"uplink"` into curly quotes and `--force` into a dash on the way
-/// to every ticked device — and it kept Esc for itself.
-private struct CommandLinesView: NSViewRepresentable {
-    @Binding var text: String
-    let onCancel: () -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.borderType = .noBorder
-        let textView = NSTextView()
-        textView.delegate = context.coordinator
-        textView.drawsBackground = false
-        textView.isRichText = false
-        textView.allowsUndo = true
-        textView.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        textView.textColor = .labelColor
-        textView.textContainerInset = NSSize(width: 0, height: 0)
-        textView.textContainer?.lineFragmentPadding = 5
-        Self.makePlain(textView)
-        textView.isVerticallyResizable = true
-        textView.isHorizontallyResizable = false
-        textView.autoresizingMask = [.width]
-        textView.textContainer?.widthTracksTextView = true
-        textView.string = text
-        scroll.documentView = textView
-        context.coordinator.textView = textView
-        DispatchQueue.main.async { [weak textView] in
-            guard let textView, let window = textView.window else { return }
-            window.makeFirstResponder(textView)
-        }
-        return scroll
-    }
-
-    /// Nothing between the keys and the device: no curly quotes, dashes,
-    /// replacements, corrections, links or completions.
-    static func makePlain(_ textView: NSTextView) {
-        textView.isAutomaticQuoteSubstitutionEnabled = false
-        textView.isAutomaticDashSubstitutionEnabled = false
-        textView.isAutomaticTextReplacementEnabled = false
-        textView.isAutomaticSpellingCorrectionEnabled = false
-        textView.isAutomaticTextCompletionEnabled = false
-        textView.isAutomaticLinkDetectionEnabled = false
-        textView.isAutomaticDataDetectionEnabled = false
-        textView.isContinuousSpellCheckingEnabled = false
-        textView.isGrammarCheckingEnabled = false
-        textView.smartInsertDeleteEnabled = false
-    }
-
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        context.coordinator.parent = self
-        guard let textView = context.coordinator.textView, textView.string != text else { return }
-        textView.string = text
-    }
-
-    @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
-        var parent: CommandLinesView
-        weak var textView: NSTextView?
-
-        init(_ parent: CommandLinesView) { self.parent = parent }
-
-        func textDidChange(_ notification: Notification) {
-            guard let textView else { return }
-            parent.text = textView.string
-        }
-
-        /// Esc closes the sheet (the text view would open completions).
-        func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-            guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
-            parent.onCancel()
-            return true
-        }
     }
 }

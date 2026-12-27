@@ -101,6 +101,11 @@ public enum ShareCrypto {
     }
 
     public static func open(_ blob: Data, linkKey: Data, passphrase: String) throws -> ShareEnvelope {
+        // As `VaultKeyFile.unwrap`: it may have been set with a pasted line's end.
+        do { return try open(blob, linkKey: linkKey, exactly: passphrase) } catch ShareError.wrongPassphrase { return try open(blob, linkKey: linkKey, exactly: passphrase + "\n") }
+    }
+
+    private static func open(_ blob: Data, linkKey: Data, exactly passphrase: String) throws -> ShareEnvelope {
         guard linkKey.count == 32 else { throw ShareError.badLink }
         guard blob.count <= maximumBlobBytes else { throw ShareError.tooLarge }
         if blob.prefix(4) == oldMagic { throw ShareError.unsupported(1) }

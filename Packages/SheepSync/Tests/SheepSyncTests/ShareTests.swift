@@ -40,6 +40,9 @@ final class ShareTests: XCTestCase {
         for wrong in ["correct horsE", "", "correct horse ", "wrong wrong"] {
             XCTAssertThrowsError(try ShareCrypto.open(blob, linkKey: linkKey, passphrase: wrong), wrong) { XCTAssertEqual($0 as? ShareError, .wrongPassphrase) }
         }
+        // Set with the end of a pasted line, by a version whose fields kept it.
+        let lined = try ShareCrypto.seal(env, linkKey: linkKey, passphrase: "correct horse\n", iterations: 100_000)
+        XCTAssertEqual(try ShareCrypto.open(lined, linkKey: linkKey, passphrase: "correct horse"), env)
         // Passphrase right, link key wrong (one bit).
         var other = linkKey; other[0] ^= 1
         XCTAssertThrowsError(try ShareCrypto.open(blob, linkKey: other, passphrase: "correct horse")) { XCTAssertEqual($0 as? ShareError, .wrongPassphrase) }

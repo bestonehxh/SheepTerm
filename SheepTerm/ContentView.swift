@@ -338,7 +338,11 @@ struct DetailPane: View {
             NetworkInfoSheet()
         }
         .sheet(isPresented: $model.showSnippets) {
-            SnippetsSheet()
+            SnippetsSheet(newText: model.snippetDraft)
+                .onAppear { model.snippetDraft = nil }
+        }
+        .sheet(item: $model.snippetPick, onDismiss: { model.runAfterSheet() }) { request in
+            SnippetPickerSheet(request: request)
         }
         .sheet(isPresented: $model.showBroadcast) {
             BroadcastSheet()
@@ -346,7 +350,7 @@ struct DetailPane: View {
         .sheet(item: $model.snippetVariables) { request in
             SnippetVariablesSheet(request: request)
         }
-        .sheet(item: $model.historyRequest) { request in
+        .sheet(item: $model.historyRequest, onDismiss: { model.runAfterSheet() }) { request in
             CommandHistorySheet(request: request)
         }
         // Here and not on SidebarView: the sidebar is removed from the
@@ -480,21 +484,24 @@ struct TopBarView: View {
 
             // The window-border point is made up for on the whole row below,
             // so the icons and the chips share one centre line (6.1 (10)).
-            TabStripView(compensateWindowBorder: false,
-                         trailing: newTabButton == .afterLastTab ? AnyView(plusButton) : nil)
-                // Home as the strip's first chip sits the icon row's 4 pt from
-                // Search, not the 8 pt the row puts before the tabs (6.1 (10),
-                // the owner: "ดูระยะห่างด้วย").
-                .padding(.leading, showHomeButton && homePlace == .tabStrip ? -4 : 0)
+            // The strip fills what is left; the icons after it keep the left
+            // group's 4 pt, so a ＋ held at the edge (`TabStripPlus`) sits
+            // beside them as one of them (6.2 (15), the owner).
+            HStack(spacing: 4) {
+                TabStripView(compensateWindowBorder: false,
+                             trailing: newTabButton == .afterLastTab ? AnyView(plusButton) : nil)
+                    // Home as the strip's first chip sits the icon row's 4 pt from
+                    // Search, not the 8 pt the row puts before the tabs (6.1 (10),
+                    // the owner: "ดูระยะห่างด้วย").
+                    .padding(.leading, showHomeButton && homePlace == .tabStrip ? -4 : 0)
 
-            Spacer(minLength: 8)
+                if newTabButton == .farRight { plusButton }
 
-            if newTabButton == .farRight { plusButton }
+                // Optimize ▸ Tab Bar: Stopwatch / Rack Fill buttons, off by default (6.1 (9)).
+                ToolBarButtons(place: .topBar)
 
-            // Optimize ▸ Tab Bar: Stopwatch / Rack Fill buttons, off by default (6.1 (9)).
-            ToolBarButtons(place: .topBar)
-
-            AIPanelToggleButton()
+                AIPanelToggleButton()
+            }
         }
         .padding(.horizontal, 8)
         // The bar's first point is under the window's border, so centring in
@@ -628,6 +635,8 @@ extension TopBarView {
         ].compactMap { $0 }.map(Optional.some) + [
             nil,
             item("New Web Tab") { model.newWebTab() },
+            item("New RDP Tab…") { model.openQuickConnect(.rdp) },
+            item("New VNC Tab…") { model.openQuickConnect(.vnc) },
             item("New Ping Tab") { model.openPing(inNewTab: true) },
             // Only what opens a TAB: the client is a Files tab; the server is a
             // popover with its own place (status bar, File menu).

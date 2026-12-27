@@ -18,6 +18,9 @@ struct AddHostsSheet: View {
     /// not on AppModel, so observing `model` alone never redraws these
     /// pickers. Same reason as HostEditSheet.
     @ObservedObject private var credentialStore = AppModel.shared.credentialStore
+    /// The groups, for the same reason: another window or Sync can change
+    /// them — or delete the one this batch goes to — while the sheet is open.
+    @ObservedObject private var store = AppModel.shared.store
     @Environment(\.dismiss) private var dismiss
 
     @State private var rows: [DraftHost]
@@ -32,9 +35,12 @@ struct AddHostsSheet: View {
     @State private var activeRowID: UUID?
     /// The examples popover beside Import… (6.1 (9)).
     @State private var showExamples = false
-    /// Set to a row id to scroll it into view once (a fresh UUID every time,
-    /// so the change always lands).
-    @State private var scrollTarget: UUID?
+    /// The cell the keyboard is on its way to: its row is scrolled into view
+    /// first. nil once it is there, so asking for the same cell again works.
+    @State private var heading: Field?
+    @State private var onScreen = OnScreen()
+    @State private var away = Away()
+    @State private var host = HostWindow()
     @State private var groupChoice: GroupChoice
     @State private var newGroupName = ""
     /// Applies to every row that leaves its Credential cell empty — never to
@@ -50,11 +56,7 @@ struct AddHostsSheet: View {
     @State private var noLog = false
     /// The row under the pointer: its × shows (6.1 (17)).
     @State private var hoveredRowID: UUID?
-    /// The second step (6.1 (22), the owner: "ต้อง add แล้วให้ preview ก่อนค่อย
-    /// okay อีกที"): Add shows where every row lands; OK saves, Back returns
-    /// to the grid. Nothing is saved before OK.
-    @State private var reviewing = false
-
+    @State private var planner = Planner()
     /// Which group the hosts land in. An enum rather than `UUID?`, because
     /// nil would have to mean both "create a new one" and "nothing picked".
     private enum GroupChoice: Hashable {
@@ -70,12 +72,30 @@ struct AddHostsSheet: View {
         case credential(UUID)
         case section(UUID)
 
+        /// As Tab goes through them.
+        static let columns: [(UUID) -> Field] = [Field.name, Field.address, Field.credential, Field.section]
+
         var rowID: UUID {
             switch self {
             case .name(let id), .address(let id), .credential(let id), .section(let id):
                 return id
             }
         }
+    }
+
+    /// The part of the grid that can be seen. Nothing is drawn from it.
+    private final class OnScreen { var range: ClosedRange<CGFloat> = 0...0 }
+
+    /// The cell in use when its row was scrolled out of sight: the row is gone
+    /// then, and nothing in the window has the keyboard.
+    private final class Away {
+        var cell: Field?
+        /// What was selected in it: a field that gets the keyboard selects all
+        /// its text, and the next letter would replace it.
+        var selection: NSRange?
+        /// Just given back, for the key on its way: `focus` says so later.
+        var back: Field?
+        var monitor: Any?
     }
 
     /// One row of the grid. The Credential cell is TEXT, with three meanings
@@ -140,83 +160,12 @@ struct AddHostsSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Add Hosts")
-                .font(.headline)
-
-            Form {
-                Picker("Group", selection: $groupChoice) {
-                    // Every group as its path, in sidebar order: two subgroups
-                    // may share a name ("Floor 2" in two buildings).
-                    ForEach(GroupTree.preorder(model.store.groups), id: \.group.id) { entry in
-                        Text(GroupTree.shownPath(of: entry.group.id, in: model.store.groups))
-                            .tag(GroupChoice.existing(entry.group.id))
-                    }
-                    Divider()
-                    Text("Create New Group…").tag(GroupChoice.new)
-                }
-                if groupChoice == .new {
-                    TextField("New group name", text: $newGroupName)
-                    if newGroupNameTaken {
-                        Text("The name “\(trimmedNewGroupName)” is already used.")
-                            .font(.system(size: 10))
-                            .foregroundStyle(Theme.destructive)
-                    }
-                }
-                Picker("Default credential", selection: $defaultCredentialID) {
-                    Text("None (ask when connecting)").tag(UUID?.none)
-                    ForEach(credentialStore.credentials) { credential in
-                        Text("\(credential.name) (\(credential.username))")
-                            .tag(UUID?.some(credential.id))
-                    }
-                }
-                .help("Used by every row that leaves its Credential cell empty. A cell holding text that names no saved credential is that host's username instead — it does not fall back to this. Only the reference is saved — passwords stay in the Keychain.")
-            }
-            .textFieldStyle(.roundedBorder)
-
-            HStack(spacing: 8) {
-                Button {
-                    importFromFile()
-                } label: {
-                    Label("Import…", systemImage: "doc.text")
-                }
-                .fixedSize()
-                .help("CSV, JSON, an OpenSSH config, or sessions from PuTTY, SecureCRT or MobaXterm — the rows land here to look over before Add")
-                // What each type and each file looks like (6.1 (9), the owner: tips with an example per type).
-                Button { showExamples = true } label: {
-                    Image(systemName: "questionmark.circle").font(.system(size: 13))
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Theme.dimText)
-                .help("Examples: each type, and each file Import… reads")
-                .accessibilityLabel("Examples")
-                .popover(isPresented: $showExamples, arrowEdge: .bottom) { ImportExamples() }
-                Spacer()
-                Button {
-                    addRow()
-                } label: {
-                    Image(systemName: "plus")
-                        .frame(width: 20, height: 18)
-                        .contentShape(Rectangle())
-                }
-                .help("Add an empty row (or press Return in the last one)")
-                .accessibilityLabel("Add row")
-                Button {
-                    removeActiveRow()
-                } label: {
-                    Image(systemName: "minus")
-                        .frame(width: 20, height: 18)
-                        .contentShape(Rectangle())
-                }
-                .disabled(rows.count <= 1)
-                .help("Remove the row you are in")
-                .accessibilityLabel("Remove row")
-            }
-
-            HStack(alignment: .top, spacing: 12) {
+        let plan = plan
+        return VStack(alignment: .leading, spacing: 0) {
+            bar(plan)
+            HStack(alignment: .top, spacing: 8) {
             VStack(spacing: 0) {
-                header
-                Divider()
+                header(plan)
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(spacing: 0) {
@@ -228,21 +177,27 @@ struct AddHostsSheet: View {
                             // `firstIndex(of:)` inside each row would be a
                             // scan per row on a 2,000-row grid.
                             let numbers = rowNumbers
-                            let warnings = rowWarnings
                             ForEach($rows) { $row in
-                                gridRow($row, number: numbers[row.id] ?? 0, warnings: warnings)
+                                gridRow($row, number: numbers[row.id] ?? 0, plan: plan)
                                     .id(row.id)
-                                Divider().opacity(0.3)
                             }
                         }
                     }
-                    .onChange(of: scrollTarget) { _, target in
-                        guard let target else { return }
-                        withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(target, anchor: .bottom) }
+                    // No animation: the next key may already be waiting,
+                    // and only a row that is there takes the keyboard.
+                    .onChange(of: heading) { _, cell in
+                        if let cell { proxy.scrollTo(cell.rowID) }
                     }
+                    .onScrollGeometryChange(for: ClosedRange<CGFloat>.self) { $0.visibleRect.minY...max($0.visibleRect.minY, $0.visibleRect.maxY) } action: { _, now in
+                        if let editor = host.window?.firstResponder as? NSTextView { away.selection = editor.selectedRange() }
+                        onScreen.range = now
+                        arrive()
+                    }
+                    .onKeyPress(phases: [.down, .repeat]) { tab($0) { proxy.scrollTo($0) } }
                 }
             }
-            .frame(minHeight: 360)
+            .padding(.bottom, 4)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             // A file dropped anywhere the text fields do not already claim
             // (the header, the empty area under the rows) reads the same way
             // Import CSV… does. A drop that lands ON a field is the field's —
@@ -255,52 +210,40 @@ struct AddHostsSheet: View {
                 }
                 return true
             }
-            .onChange(of: focus) { _, moved in
+            .onChange(of: focus) { left, moved in
                 // Remembered, not read back from `focus`: clicking "−" or a
                 // Paste item clears focus, and that is exactly when those two
                 // need to know which row the user was in.
                 if let moved { activeRowID = moved.rowID }
+                if moved == nil, let left { scrolledAway(left) } else { forgetAway() }
             }
-            // The grid is a CONTROL sitting on the sheet's glass, so it takes
-            // the same opaque fill the sidebar's search field takes — a
-            // translucent tint over glass reads muddy and the rows stop
-            // looking like fields (the rule is written in GlassChrome.swift).
-            .background { ControlFill(zone: .sheet, cornerRadius: 6) }
-            .overlay {
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(Color.primary.opacity(0.12))
+            .onDisappear { forgetAway() }
+            .background { Self.card.fill(Theme.termBackground) }
+            .clipShape(Self.card)
+            .overlay { Self.card.strokeBorder(Theme.ink.opacity(0.14), lineWidth: PaneVeil.D3.border) }
+            // The card is the terminal's colour, which can be dark in a light
+            // app: what is on it follows the card.
+            .environment(\.colorScheme, Theme.currentTerminalTheme.isLight ? .light : .dark)
+            // Where every row lands, beside the grid and as it is typed (the
+            // owner, 2026-12-24: one screen, "จะได้แก้ง่าย"; it was a second step).
+            previewPanel(plan.top).frame(width: Self.previewWidth)
             }
-            }
-            // Step two covers the grid: where every row lands, as the
-            // sidebar will show it. The grid stays underneath, as it was.
-            // (Disabled while covered: Tab must not walk into cells nobody sees.)
-            .disabled(reviewing)
-            .overlay { if reviewing { previewPanel.disabled(false) } }
+            .padding(.init(top: 2, leading: 8, bottom: note == nil ? 8 : 5, trailing: 8))
 
-            HStack(alignment: .firstTextBaseline) {
-                Text(reviewing ? "" : status ?? String(localized: "Type into the grid (Tab moves on, Return adds a row), ⌘V a block from a spreadsheet into a cell — it spreads out from there — or Import… (CSV, JSON or an OpenSSH config). A header row must use these names: Name, Host / IP, Credential, Group. A host may be written admin@host:2222."))
-                    .font(.system(size: 10))
-                    .foregroundStyle(status == nil ? .secondary : .primary)
-                Spacer()
-                Toggle("Don't Log", isOn: $noLog)
-                    .help("Hosts added here never write a session log, even with Log Sessions to File on.")
-                if reviewing {
-                    Button("Back") { reviewing = false }
-                        .keyboardShortcut(.cancelAction)
-                    Button("OK") { add() }
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(!isValid)
-                } else {
-                    Button("Cancel") { dismiss() }
-                        .keyboardShortcut(.cancelAction)
-                    Button(addLabel) { focus = nil; reviewing = true }
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(!isValid)
-                }
+            // Only when there is something to say.
+            if let note {
+                Text(note)
+                    .font(.system(size: 11))
+                    .foregroundStyle(newGroupNameTaken ? Theme.destructive : Theme.dimText)
+                    .lineLimit(2)
+                    .padding(.init(top: 0, leading: 12, bottom: 7, trailing: 12))
             }
         }
-        .padding(20)
-        .frame(width: 760)
+        .resizableSheet(min: CGSize(width: 760, height: 200), ideal: CGSize(width: 780, height: 320))
+        .onChange(of: chosenGroup?.name) { name, now in
+            if now == nil, case .existing = groupChoice { groupGone(named: name) }
+        }
+        .background { HostWindowReader(host: host) }
         .sheepSheetChrome()
         .noAutoFill()
         // ⌘V while NO cell holds the keyboard. Right after the sheet opens the
@@ -312,12 +255,11 @@ struct AddHostsSheet: View {
         // path Import CSV… uses. A cell that HAS the keyboard never gets here:
         // its field editor handles ⌘V first, and `spreadIfPasted` spreads it.
         .onPasteCommand(of: [.plainText]) { _ in
-            // Not into a grid the preview covers: nothing would show.
-            guard !reviewing, let text = NSPasteboard.general.string(forType: .string) else { return }
+            guard let text = NSPasteboard.general.string(forType: .string) else { return }
             pasteBlock(text)
         }
         .task {
-            if let text = request.debugPaste { pasteBlock(text); reviewing = request.debugReview; return }
+            if let text = request.debugPaste { pasteBlock(text); return }
             if let url = request.debugImport { importFile(at: url); return }
             // Import ▸ Hosts File… (6.0 (57)): the panel over the sheet, once it is up.
             if request.importFile {
@@ -345,22 +287,164 @@ struct AddHostsSheet: View {
         }
     }
 
+    // MARK: Bar
+
+    private static let card = RoundedRectangle(cornerRadius: PaneVeil.D3.cornerRadius, style: .continuous)
+
+    /// The line under the grid: what is wrong with the group's name, else
+    /// what the last paste or import did.
+    private var note: String? {
+        if groupChoice == .new, newGroupNameTaken { return String(localized: "The name “\(trimmedNewGroupName)” is already used.") }
+        return status
+    }
+
+    /// One thin row, as Broadcast and Snippets have: where the hosts go on
+    /// the left, what can be done on the right.
+    private func bar(_ plan: Plan) -> some View {
+        HStack(spacing: 2) {
+            SheetBarButton(symbol: "xmark", name: "Cancel") { dismiss() }
+                .keyboardShortcut(.cancelAction)
+            Text("Add Hosts")
+                .fontWeight(.semibold)
+                .padding(.horizontal, 4)
+                .help("Type into the grid (Tab moves on, Return adds a row), ⌘V a block from a spreadsheet into a cell — it spreads out from there — or Import… (CSV, JSON or an OpenSSH config). A header row must use these names: Name, Host / IP, Credential, Group. A host may be written admin@host:2222.")
+            destination
+            Spacer(minLength: 4)
+            Button {
+                importFromFile()
+            } label: {
+                Label("Import…", systemImage: "square.and.arrow.down").labelStyle(.iconOnly).font(.system(size: 11))
+            }
+            .buttonStyle(ChromeIconButtonStyle(width: 22, height: 18))
+            .help("CSV, JSON, an OpenSSH config, or sessions from PuTTY, SecureCRT or MobaXterm — the rows land here to look over before Add")
+            // What each type and each file looks like (6.1 (9), the owner: tips with an example per type).
+            SheetBarButton(symbol: "questionmark.circle", name: "Examples: each type, and each file Import… reads") { showExamples = true }
+            .popover(isPresented: $showExamples, arrowEdge: .bottom) { ImportExamples() }
+            SheetBarButton(symbol: "plus", name: "Add an empty row (or press Return in the last one)") { addRow() }
+            SheetBarButton(symbol: "text.badge.xmark", name: "Don't Log", lit: noLog,
+                           help: "Hosts added here never write a session log, even with Log Sessions to File on.") { noLog.toggle() }
+                .accessibilityAddTraits(noLog ? .isSelected : [])
+                .padding(.trailing, 4)
+            // ⌘Return, not Return: Return in a cell is the next row, and this saves.
+            Button("Add \(plan.adding) Hosts") { add() }
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(plan.adding == 0 || !groupIsValid)
+        }
+        .controlSize(.small)
+        .sheetBar()
+    }
+
+    /// Which group, and which credential for the rows that name none.
+    @ViewBuilder private var destination: some View {
+        groupMenu
+        if groupChoice == .new {
+            TextField("New group name", text: $newGroupName, prompt: Text("New group name").foregroundStyle(Theme.dimText))
+                .textFieldStyle(.plain)
+                .foregroundStyle(newGroupNameTaken ? Theme.destructive : Theme.tabText)
+                .padding(.horizontal, 6)
+                .frame(width: 130, height: 18)
+                .background(Theme.ink.opacity(0.08), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .onKeyPress(phases: [.down, .repeat]) { tabIntoGrid($0) }
+        }
+        credentialMenu
+    }
+
+    private var groupMenu: some View {
+        Menu {
+            Picker("Group", selection: $groupChoice) {
+                // Every group as its path, in sidebar order: two subgroups
+                // may share a name ("Floor 2" in two buildings).
+                let index = store.groupIndex
+                ForEach(GroupTree.preorder(index), id: \.group.id) { entry in
+                    Text(GroupTree.shownPath(of: entry.group.id, in: index))
+                        .tag(GroupChoice.existing(entry.group.id))
+                }
+                Divider()
+                Text("Create New Group…").tag(GroupChoice.new)
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            if case .existing(let id) = groupChoice {
+                Label(Self.short(GroupTree.shownPath(of: id, in: store.groupIndex)), systemImage: "folder").labelStyle(.titleAndIcon)
+            } else {
+                Label("New Group", systemImage: "folder.badge.plus").labelStyle(.titleAndIcon)
+            }
+        }
+        .modifier(BarMenu())
+        .help("Group")
+        .accessibilityLabel("Group")
+    }
+
+    private var credentialMenu: some View {
+        Menu {
+            Picker("Default credential", selection: $defaultCredentialID) {
+                Text("None (ask when connecting)").tag(UUID?.none)
+                ForEach(credentialStore.credentials) { credential in
+                    Text(credential.menuLabel)
+                        .tag(UUID?.some(credential.id))
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            if let id = defaultCredentialID, let picked = credentialStore.credential(for: id) {
+                Label(Self.short(picked.name), systemImage: "key").labelStyle(.titleAndIcon)
+            } else {
+                Label("Default credential", systemImage: "key").labelStyle(.iconOnly)
+            }
+        }
+        .modifier(BarMenu())
+        .help("Used by every row that leaves its Credential cell empty. A cell holding text that names no saved credential is that host's username instead — it does not fall back to this. Only the reference is saved — passwords stay in the Keychain.")
+        .accessibilityLabel("Default credential")
+    }
+
+    /// A menu's text is as wide as it is; a long path keeps its two ends.
+    static func short(_ name: String, limit: Int = 26) -> String {
+        name.count <= limit ? name : name.prefix(limit / 2 - 1) + "…" + name.suffix(limit / 2)
+    }
+
+    /// A menu in the bar: its text and a small arrow, no box.
+    private struct BarMenu: ViewModifier {
+        func body(content: Content) -> some View {
+            content
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.visible)
+                .foregroundStyle(Theme.dimText)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 4)
+        }
+    }
+
     // MARK: Grid
 
-    /// Name and Host / IP are FLEXIBLE and absorb whatever the sheet is wide:
-    /// fixed widths left ~150 pt of dead air between the last chevron and the
-    /// ✕, which is what made the grid look left-heavy. Credential and Section
-    /// are fixed, because a picker list beside a growing field reads badly.
-    private static let nameMinWidth: CGFloat = 110
-    private static let addressMinWidth: CGFloat = 170
-    private static let fixedFieldWidth: CGFloat = 120
+    /// Name is as wide as its longest text, Host / IP takes the slack — and
+    /// Name stops growing where Host / IP would go below its minimum: a long
+    /// name made the grid wider than the sheet, with Cancel off its edge.
+    /// Credential and Subgroup are fixed, because a picker list beside a
+    /// growing field reads badly.
+    private static let nameMinWidth: CGFloat = 100
+
+    /// A column for these texts, so what follows it starts beside the longest
+    /// one. The longest by letters is the one measured: a grid may hold 2,000
+    /// rows and this runs on every edit.
+    static func fitted(_ texts: [String], min lowest: CGFloat, max highest: CGFloat = 240, gap: CGFloat) -> CGFloat {
+        guard let longest = texts.max(by: { $0.count < $1.count }) else { return lowest }
+        let width = (longest as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12)]).width
+        return Swift.min(highest, Swift.max(lowest, (width + gap).rounded(.up)))
+    }
+
+    private static let addressMinWidth: CGFloat = 130
+    private static let fixedFieldWidth: CGFloat = 84
     private static let chevronWidth: CGFloat = 14
     private static let chevronGap: CGFloat = 4
     /// Field + gap + chevron: the width of a whole fixed column, and what the
     /// header label above it is given, so the two line up to the pixel.
     private static let fixedColumnWidth = fixedFieldWidth + chevronGap + chevronWidth
     private static let trailingWidth: CGFloat = 24
-    private static let columnGap: CGFloat = 8
+    private static let columnGap: CGFloat = 4
+    private static let rowHeight: CGFloat = 25
 
     /// ONE layout for the header and for every row. A label cannot drift off
     /// its field if both are placed by the same function — which is exactly
@@ -368,6 +452,7 @@ struct AddHostsSheet: View {
     private static let typeWidth: CGFloat = 46
 
     private func gridLine<T: View, A: View, B: View, C: View, D: View, E: View>(
+        nameWidth: CGFloat,
         @ViewBuilder type: () -> T,
         @ViewBuilder name: () -> A,
         @ViewBuilder address: () -> B,
@@ -378,46 +463,52 @@ struct AddHostsSheet: View {
         HStack(spacing: Self.columnGap) {
             type()
                 .frame(width: Self.typeWidth, alignment: .leading)
+            Self.line.frame(width: 1)
+            // As wide as the longest name, so its address is beside it.
             name()
-                .frame(minWidth: Self.nameMinWidth, maxWidth: .infinity, alignment: .leading)
-            // A host is longer than its name (`admin@10.0.0.1:2222`), so this
-            // column starts wider and then shares the slack equally. NOT
-            // `layoutPriority`: a higher priority on a `maxWidth: .infinity`
-            // column takes ALL of the width and the Name column collapses to
-            // nothing — measured, and it looked like the column was missing.
+                .frame(minWidth: Self.nameMinWidth, maxWidth: nameWidth, alignment: .leading)
+                .layoutPriority(1)
+            Self.line.frame(width: 1)
+            // The one flexible column: it takes the slack.
             address()
                 .frame(minWidth: Self.addressMinWidth, maxWidth: .infinity, alignment: .leading)
+            Self.line.frame(width: 1)
             credential()
                 .frame(width: Self.fixedColumnWidth, alignment: .leading)
+            Self.line.frame(width: 1)
             section()
                 .frame(width: Self.fixedColumnWidth, alignment: .leading)
-            // No Spacer anywhere: the two flexible columns take the slack, so
-            // the ✕ sits against the right edge of the grid at any width.
+            // No Spacer anywhere: the ✕ sits against the right edge of the
+            // grid at any width.
             trailing()
                 .frame(width: Self.trailingWidth, alignment: .center)
         }
         .padding(.horizontal, 8)
+        .frame(height: Self.rowHeight)
+        .overlay(alignment: .bottom) { Self.line.frame(height: 1) }
     }
 
-    private var header: some View {
-        gridLine {
-            Text("Type").help("SSH, Server, Docker, Cloud, Jump, Telnet or Web — a CSV or paste may carry a Type column")
+    /// The table's lines: faint (the owner, 2026-12-24: "มีเส้นตารางจางๆได้").
+    private static var line: some View { Rectangle().fill(Theme.ink.opacity(0.07)) }
+
+    private func header(_ plan: Plan) -> some View {
+        gridLine(nameWidth: plan.nameWidth) {
+            Text("Type").help("SSH, Server, Docker, Cloud, Jump, Telnet, Web, RDP or VNC — a CSV or paste may carry a Type column")
         } name: {
-            Text("Name")
+            Text("Name").padding(.leading, GridCell.inset)
         } address: {
-            Text("Host / IP")
+            Text("Host / IP").padding(.leading, GridCell.inset)
         } credential: {
-            Text("Credential").help(Self.credentialRules)
+            Text("Credential").padding(.leading, GridCell.inset).help(Self.credentialRules)
         } section: {
-            Text("Subgroup").help(Self.sectionRules)
+            Text("Subgroup").padding(.leading, GridCell.inset).help(Self.sectionRules)
         } trailing: {
             // A bare `Color.clear` is flexible in BOTH axes and stretched the
             // header band to fill the grid — it needs a size of its own.
             Color.clear.frame(width: 1, height: 1)
         }
         .font(.system(size: 10, weight: .medium))
-        .foregroundStyle(.secondary)
-        .padding(.vertical, 5)
+        .foregroundStyle(Theme.dimText)
     }
 
     /// A fixed column: its field, then its list. The chevron's space is kept
@@ -468,59 +559,114 @@ struct AddHostsSheet: View {
         }
     }
 
-    /// id → 1-based row number, for the accessibility labels. A cell that
-    /// reads as just "Name" is useless in a grid of forty of them.
     // MARK: Preview (6.1 (17))
 
-    /// The rows as the preview reads them: the connection each makes (or
-    /// none — skipped at Add), and its Subgroup cell.
-    private var previewRows: [AddHostsPreview.Row] {
-        usableRows.map { row in
-            // Built as Add builds it, so the username — part of what makes
-            // a connection — is the one that will be saved.
-            let (chosen, typedUsername) = resolved(row)
-            let host = BulkHostParser.makeHost(name: row.name, address: row.address, credentialID: chosen?.id,
-                                               credentialUsername: chosen?.username, pastedUsername: typedUsername, section: nil,
-                                               noLog: false, type: row.type)
-            return AddHostsPreview.Row(id: row.id, name: host?.name ?? (row.name.isEmpty ? row.address : row.name),
-                                       address: host?.address ?? row.address, port: host?.port ?? 0,
-                                       kind: host?.kind ?? .ssh, username: host?.username ?? "", section: row.sectionText, valid: host != nil)
+    /// What the grid comes to as it stands: every row as the host it makes and
+    /// where that lands. The preview, the marks in the grid, the number on the
+    /// button and Add all read this one answer (6.2 (31)).
+    private struct Plan {
+        let top: AddHostsPreview.Node
+        let warnings: [UUID: AddHostsPreview.Warning]
+        var adding: Int { top.count }
+        /// As wide as the longest name.
+        let nameWidth: CGFloat
+        /// The two cell menus, the same for every row.
+        let credentialMenu: [MenuEntry]
+        let subgroupMenu: [MenuEntry]
+    }
+
+    /// Keeps the last plan while nothing it reads has changed: the pointer
+    /// crossing the rows and the keyboard moving between cells draw the sheet
+    /// again, and 2,000 rows are not filed again for that.
+    private final class Planner {
+        struct Inputs: Equatable {
+            var rows: [DraftHost]
+            var root: UUID?
+            var newName: String
+            var defaultCredentialID: UUID?
+            var credentials: [Credential]
+            var revision: Int
+        }
+        private var last: (inputs: Inputs, plan: Plan)?
+        func plan(_ inputs: Inputs, make: () -> Plan) -> Plan {
+            if let last, last.inputs == inputs { return last.plan }
+            let plan = make()
+            last = (inputs, plan)
+            return plan
+        }
+
+        /// What every row's login is read from, beside the row itself.
+        struct Logins: Equatable {
+            var credentials: [Credential]
+            var chosen: UUID?
+        }
+        let memo = AddHostsPreview.RowMemo<DraftHost, Logins>()
+
+        private var lastLookup: (credentials: [Credential], lookup: BulkHostParser.CredentialLookup)?
+        func lookup(_ credentials: [Credential], triples: () -> [(id: UUID, name: String, username: String)]) -> BulkHostParser.CredentialLookup {
+            if let lastLookup, lastLookup.credentials == credentials { return lastLookup.lookup }
+            let made = BulkHostParser.CredentialLookup(triples())
+            lastLookup = (credentials, made)
+            return made
         }
     }
 
-    private var previewRoot: UUID? {
-        if case .existing(let id) = groupChoice { return id }
-        return nil
+    private var plan: Plan {
+        planner.plan(.init(rows: rows, root: chosenGroup?.id, newName: trimmedNewGroupName, defaultCredentialID: defaultCredentialID,
+                           credentials: credentialStore.credentials, revision: store.revision)) {
+            let top = tree(of: planner.memo.rows(rows, context: .init(credentials: credentialStore.credentials, chosen: defaultCredentialID)) { hostRows($0) })
+            return Plan(top: top, warnings: top.warnings,
+                        nameWidth: Self.fitted(rows.map(\.name), min: Self.nameMinWidth, gap: 2 * GridCell.inset + 6),
+                        credentialMenu: BulkHostParser.credentialMenuLabels(credentialTriples)
+                            .map { MenuEntry(id: $0.id.uuidString, label: $0.label) },
+                        subgroupMenu: sectionsInChosenGroup.map { MenuEntry(id: $0, label: $0) })
+        }
     }
 
-    private var previewPanel: some View {
-        let top = AddHostsPreview.tree(rows: previewRows, root: previewRoot,
-                                       newName: newGroupName.isEmpty ? String(localized: "New Group") : newGroupName,
-                                       groups: model.store.groups)
-        return ScrollView {
+    /// The rows with an address, each as the host Add makes of it.
+    private func hostRows(_ rows: [DraftHost]) -> [AddHostsPreview.Row] {
+        let lookup = credentialLookup
+        return AddHostsPreview.rows(rows.map { row in
+            let (chosen, typedUsername) = resolved(row, in: lookup)
+            return .init(id: row.id, name: row.name, address: row.address, section: row.sectionText, type: row.type,
+                         credentialID: chosen?.id, credentialUsername: chosen?.username, typedUsername: typedUsername)
+        }, noLog: noLog)
+    }
+
+    private func tree(of rows: [AddHostsPreview.Row]) -> AddHostsPreview.Node {
+        AddHostsPreview.tree(rows: rows, root: chosenGroup?.id,
+                             newName: trimmedNewGroupName.isEmpty ? String(localized: "New Group") : trimmedNewGroupName,
+                             groups: store.groups)
+    }
+
+    /// The group the batch goes to while it is there; nil = a new one.
+    private var chosenGroup: HostGroup? {
+        guard case .existing(let id) = groupChoice else { return nil }
+        return store.groupIndex.positions[id].map { store.groups[$0] }
+    }
+
+    /// The group was deleted under the sheet (another window, Sync): the rows
+    /// stay, and unless another group is picked they go into a new one of the
+    /// name it had.
+    private func groupGone(named name: String?) {
+        newGroupName = name ?? ""
+        groupChoice = .new
+        status = String(localized: "That group no longer exists.")
+    }
+
+    private static let previewWidth: CGFloat = 168
+
+    /// Flat beside the grid, as Broadcast's tabs are. A host clicked here puts
+    /// the keyboard in its row.
+    private func previewPanel(_ top: AddHostsPreview.Node) -> some View {
+        ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                AddHostsPreviewNode(node: top, all: Self.flatten(top), active: activeRowID,
-                                    move: moveRow, select: { id in activeRowID = id; scrollTarget = id })
+                AddHostsPreviewNode(node: top, all: top.flattened, active: activeRowID, move: moveRow,
+                                    select: { id in activeRowID = id; go(to: .name(id)) })
             }
-            .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 3)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background { ControlFill(zone: .sheet, cornerRadius: 6) }
-        .overlay { RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.12)) }
-    }
-
-    /// Each row's warning, as the preview files it — the grid's state column.
-    private var rowWarnings: [UUID: AddHostsPreview.Warning] {
-        let top = AddHostsPreview.tree(rows: previewRows, root: previewRoot, newName: newGroupName, groups: model.store.groups)
-        var out: [UUID: AddHostsPreview.Warning] = [:]
-        for node in Self.flatten(top) { for entry in node.rows { if let w = entry.warning { out[entry.row.id] = w } } }
-        return out
-    }
-
-    /// Every node of the preview, for a row's Move to ▸ menu.
-    static func flatten(_ node: AddHostsPreview.Node) -> [AddHostsPreview.Node] {
-        [node] + node.children.flatMap(flatten)
     }
 
     /// A drop or Move to ▸ in the preview: the row's Subgroup cell becomes
@@ -530,16 +676,19 @@ struct AddHostsSheet: View {
         rows[index].sectionText = path
     }
 
+    /// id → 1-based row number, for the accessibility labels. A cell that
+    /// reads as just "Name" is useless in a grid of forty of them.
     private var rowNumbers: [UUID: Int] {
         var map: [UUID: Int] = [:]
         for (offset, row) in rows.enumerated() { map[row.id] = offset + 1 }
         return map
     }
 
-    private func gridRow(_ row: Binding<DraftHost>, number: Int, warnings: [UUID: AddHostsPreview.Warning]) -> some View {
+    private func gridRow(_ row: Binding<DraftHost>, number: Int, plan: Plan) -> some View {
         let id = row.wrappedValue.id
         let meaning = meaning(of: row.wrappedValue)
-        return gridLine {
+        let reason = AddHostsPreviewNode.reason(plan.warnings[id])
+        return gridLine(nameWidth: plan.nameWidth) {
             HostTypeMenu(selection: row.type, types: HostType.bulkTypes)
         } name: {
             // No placeholder text in any cell: an example in every empty cell
@@ -572,8 +721,7 @@ struct AddHostsSheet: View {
                 .help(addressWarning(row.wrappedValue)
                       ?? String(localized: "10.0.0.1, admin@host:2222 — a port and a user may be written here."))
         } credential: {
-            fixedCell(menu: BulkHostParser.credentialMenuLabels(credentialTriples)
-                        .map { MenuEntry(id: $0.id.uuidString, label: $0.label) },
+            fixedCell(menu: plan.credentialMenu,
                       menuLabel: "Credential list",
                       help: "Pick a saved credential — it writes its name into the cell",
                       pick: { entry in
@@ -615,7 +763,7 @@ struct AddHostsSheet: View {
                     .help(meaning.map { "\(Self.meaningLabel($0)) — \(Self.credentialRules)" } ?? Self.credentialRules)
             }
         } section: {
-            fixedCell(menu: sectionsInChosenGroup.map { MenuEntry(id: $0, label: $0) },
+            fixedCell(menu: plan.subgroupMenu,
                       menuLabel: "Subgroup list",
                       help: "Pick a subgroup you already have",
                       pick: { row.sectionText.wrappedValue = $0.label }) {
@@ -644,10 +792,11 @@ struct AddHostsSheet: View {
                     .help(Self.sectionRules)
             }
         } trailing: {
-            // The row's state (6.1 (17)): a warning the preview found, said in
-            // its tooltip; under the pointer, × instead (clean UI: no column of
-            // buttons on every row). Always a view of its own size: an empty
-            // `if` collapsed the column and shifted the row's cells.
+            // The row's state (6.1 (17)): a warning the preview found; under
+            // the pointer, × instead (clean UI: no column of buttons on every
+            // row), which says the warning too — whoever goes there to read
+            // it finds the × in its place. Always a view of its own size: an
+            // empty `if` collapsed the column and shifted the row's cells.
             ZStack {
             Color.clear.frame(width: 1, height: 1)
             if hoveredRowID == id {
@@ -657,18 +806,17 @@ struct AddHostsSheet: View {
                     Image(systemName: "xmark.circle")
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .help("Remove this row")
+                .foregroundStyle(reason == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.warn))
+                .help([reason, String(localized: "Remove this row")].compactMap { $0 }.joined(separator: "\n"))
                 .accessibilityLabel("Remove row \(number)")
-            } else if let warning = warnings[id] {
+            } else if let reason {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.warn)
-                    .help(AddHostsPreviewNode.reason(warning) ?? "")
+                    .accessibilityLabel(reason)
             }
             }
         }
-        .padding(.vertical, 2)
         .background(Theme.ink.opacity(hoveredRowID == id ? 0.04 : 0))
         .onHover { inside in
             if inside { hoveredRowID = id } else if hoveredRowID == id { hoveredRowID = nil }
@@ -678,34 +826,164 @@ struct AddHostsSheet: View {
     /// Return: on to the next row, and off the end it makes one — the same
     /// thing the "+" button does, where the hands already are.
     private func submit(from id: UUID) {
-        guard let index = rows.firstIndex(where: { $0.id == id }) else { return }
+        // A second Return can come before the first one's row has the keyboard.
+        guard let index = rows.firstIndex(where: { $0.id == heading?.rowID }) ?? rows.firstIndex(where: { $0.id == id }) else { return }
         if index == rows.count - 1 {
             addRow()
         } else {
-            focus = .name(rows[index + 1].id)
+            go(to: .name(rows[index + 1].id))
         }
+    }
+
+    /// The keyboard to a cell. A row that is not on screen refuses it, so
+    /// `heading` scrolls that one in first.
+    private func go(to cell: Field) {
+        heading = cell
+        arrive()
+    }
+
+    private func arrive() {
+        // A cell scrolled back takes the keyboard only while nothing else has it.
+        let free = host.window.map { $0.firstResponder === $0 } ?? false
+        guard let cell = heading ?? (free ? away.cell : nil), let index = rows.firstIndex(where: { $0.id == cell.rowID }),
+              BulkHostParser.rowIsSeen(index, height: Self.rowHeight, in: onScreen.range) else { return }
+        heading = nil
+        // Off this update: the keyboard is AppKit's to give.
+        if free, cell == away.cell { DispatchQueue.main.async { handBack() }; return }
+        // A field outside the grid (the new group's name) has to let go, or a
+        // row that was just scrolled in never gets the keyboard.
+        if focus == nil { host.window?.makeFirstResponder(nil) }
+        focus = cell
+    }
+
+    /// The keyboard went with its row: the cell is remembered until it has it
+    /// again (its row is scrolled back, or something is typed) or the user
+    /// goes elsewhere.
+    private func scrolledAway(_ cell: Field) {
+        guard heading == nil, let index = rows.firstIndex(where: { $0.id == cell.rowID }),
+              !BulkHostParser.rowIsSeen(index, height: Self.rowHeight, in: onScreen.range) else { return }
+        away.cell = cell
+        guard away.monitor == nil else { return }
+        // It looks on: every event but Tab goes where it was going.
+        away.monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { event in
+            MainActor.assumeIsolated { bringBack(for: event) } ? nil : event
+        }
+    }
+
+    private func forgetAway() {
+        if let monitor = away.monitor { NSEvent.removeMonitor(monitor) }
+        (away.monitor, away.cell, away.selection, away.back) = (nil, nil, nil, nil)
+    }
+
+    /// Something is typed while the cell is out of sight: its row comes in and
+    /// it gets the keyboard now, before the key that is on its way is sent.
+    /// true: a Tab, which has gone on from the cell already.
+    private func bringBack(for event: NSEvent) -> Bool {
+        // SwiftUI keeps a closed sheet's views for a while, `onDisappear` with them.
+        guard let window = host.window, window.isVisible else { forgetAway(); return false }
+        guard event.window === window else { return false }
+        guard event.type == .keyDown else {
+            // A click is the user going elsewhere, unless it is on the scroll bar.
+            if !(window.contentView?.superview?.hitTest(event.locationInWindow) is NSScroller) { forgetAway() }
+            return false
+        }
+        guard let cell = away.cell, rows.contains(where: { $0.id == cell.rowID }), window.firstResponder === window else { forgetAway(); return false }
+        let flags = event.modifierFlags, characters = event.characters ?? ""
+        guard AddHostsPreview.typesInCell(characters, command: flags.contains(.command), control: flags.contains(.control)) else { return false }
+        // With Keyboard Navigation Tab goes on from the cell itself, as on screen.
+        if !NSApp.isFullKeyboardAccessEnabled, ["\t", "\u{19}"].contains(characters), !flags.contains(.option), let next = cellAfter(cell, back: characters != "\t") {
+            forgetAway()
+            go(to: next)
+            return true
+        }
+        go(to: cell)
+        window.contentView?.layoutSubtreeIfNeeded()
+        handBack()
+        away.back = cell
+        return false
+    }
+
+    /// The keyboard to the cell that lost it, now its row is there. By AppKit:
+    /// `focus` moves later, after the next key, and selects all there is.
+    private func handBack() {
+        guard let window = host.window, window.firstResponder === window, let cell = away.cell,
+              let index = rows.firstIndex(where: { $0.id == cell.rowID }), BulkHostParser.rowIsSeen(index, height: Self.rowHeight, in: onScreen.range),
+              let column = Field.columns.firstIndex(where: { $0(cell.rowID) == cell }),
+              let field = Self.cells(in: window.contentView, row: index).sorted(by: { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }).dropFirst(column).first,
+              window.makeFirstResponder(field), let editor = window.firstResponder as? NSTextView else { return }
+        let end = (editor.string as NSString).length
+        editor.setSelectedRange(away.selection.flatMap { NSMaxRange($0) <= end ? $0 : nil } ?? NSRange(location: end, length: 0))
+        forgetAway()
+    }
+
+    /// The text fields of a row that is on screen. (SwiftUI keeps those of
+    /// rows that went, hidden.)
+    private static func cells(in view: NSView?, row: Int) -> [NSTextField] {
+        guard let view else { return [] }
+        if let field = view as? NSTextField, field.isEditable, !field.isHiddenOrHasHiddenAncestor, let grid = field.enclosingScrollView?.documentView {
+            return Int(field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: grid).y / rowHeight) == row ? [field] : []
+        }
+        return view.subviews.flatMap { cells(in: $0, row: row) }
+    }
+
+    /// Tab or ⇧Tab (true): nil is any other key, or an input method's own Tab.
+    private func tabKey(_ press: KeyPress) -> Bool? {
+        let back = press.key == "\u{19}" || (press.key == .tab && press.modifiers.contains(.shift))
+        guard back || press.key == .tab, press.modifiers.subtracting([.shift, .capsLock]).isEmpty,
+              // Tab may be the input method's while it is composing.
+              (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
+        else { return nil }
+        return back
+    }
+
+    /// The cell Tab or ⇧Tab goes on to. With a new group its name is a stop
+    /// too, before the first row: nil past the grid's ends.
+    private func cellAfter(_ cell: Field, back: Bool) -> Field? {
+        guard let index = rows.firstIndex(where: { $0.id == cell.rowID }), let column = Field.columns.firstIndex(where: { $0(cell.rowID) == cell }),
+              let next = BulkHostParser.tabStop(row: index, column: column, rows: rows.count, columns: Field.columns.count, back: back, wraps: groupChoice != .new)
+        else { return nil }
+        return Field.columns[next.column](rows[next.row].id)
+    }
+
+    /// Tab and ⇧Tab from cell to cell. AppKit knows only the rows on screen:
+    /// it went round inside them, and stuck in one that had just come in.
+    private func tab(_ press: KeyPress, bringIn: (UUID) -> Void) -> KeyPress.Result {
+        defer { away.back = nil }
+        guard let back = tabKey(press), let cell = heading ?? focus ?? away.back else { return .ignored }
+        // Keyboard Navigation (System Settings) stops at the menus as well and
+        // goes out of the grid: AppKit's order, once the next row is there.
+        if NSApp.isFullKeyboardAccessEnabled {
+            if let index = rows.firstIndex(where: { $0.id == cell.rowID }).map({ $0 + (back ? -1 : 1) }), rows.indices.contains(index),
+               !BulkHostParser.rowIsSeen(index, height: Self.rowHeight, in: onScreen.range) { bringIn(rows[index].id) }
+            return .ignored
+        }
+        guard let next = cellAfter(cell, back: back) else { return .ignored }
+        go(to: next)
+        return .handled
+    }
+
+    /// Tab from the new group's name: the grid's first cell, ⇧Tab its last,
+    /// on screen or not.
+    private func tabIntoGrid(_ press: KeyPress) -> KeyPress.Result {
+        guard !NSApp.isFullKeyboardAccessEnabled, let back = tabKey(press), let row = back ? rows.last : rows.first else { return .ignored }
+        go(to: back ? .section(row.id) : .name(row.id))
+        return .handled
     }
 
     private func addRow() {
         let row = DraftHost()
         rows.append(row)
         activeRowID = row.id
-        focus = .name(row.id)
-        scrollTarget = row.id
+        go(to: .name(row.id))
     }
 
     private func remove(_ id: UUID) {
         rows.removeAll { $0.id == id }
         if activeRowID == id { activeRowID = nil }
+        if heading?.rowID == id { heading = nil }
+        if away.cell?.rowID == id { forgetAway() }
         // Never leave the grid with nothing to type into.
         if rows.isEmpty { rows = [DraftHost()] }
-    }
-
-    /// The row the keyboard is (or was last) in; the last row when it has
-    /// never been anywhere, so the button always has an answer.
-    private func removeActiveRow() {
-        guard let id = activeRowID ?? rows.last?.id else { return }
-        remove(id)
     }
 
     // MARK: Validation
@@ -723,24 +1001,11 @@ struct AddHostsSheet: View {
     /// it instead of letting Add look like it was ignored.
     private var newGroupNameTaken: Bool {
         !trimmedNewGroupName.isEmpty
-            && model.store.nameTaken(trimmedNewGroupName, under: nil, except: nil)
+            && store.nameTaken(trimmedNewGroupName, under: nil, except: nil)
     }
 
-    /// Rows that name a target. A row with a name and no address is someone
-    /// still typing, not an error.
-    private var usableRows: [DraftHost] {
-        rows.filter { !$0.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    }
-
-    private var addLabel: String {
-        let count = usableRows.count
-        return String(localized: "Add \(count) Hosts")
-    }
-
-    private var isValid: Bool {
-        guard !usableRows.isEmpty else { return false }
-        if groupChoice == .new { return !trimmedNewGroupName.isEmpty && !newGroupNameTaken }
-        return true
+    private var groupIsValid: Bool {
+        groupChoice != .new || (!trimmedNewGroupName.isEmpty && !newGroupNameTaken)
     }
 
     // MARK: Paste
@@ -748,6 +1013,8 @@ struct AddHostsSheet: View {
     private var credentialTriples: [(id: UUID, name: String, username: String)] {
         credentialStore.credentials.map { ($0.id, $0.name, $0.username) }
     }
+
+    private var credentialLookup: BulkHostParser.CredentialLookup { planner.lookup(credentialStore.credentials) { credentialTriples } }
 
     private func columnLabel(_ column: BulkHostParser.Column) -> String {
         switch column {
@@ -908,7 +1175,9 @@ struct AddHostsSheet: View {
         // Credential cell it actually writes.)
         write(previous, into: &rows[anchor], column: column)
         let (limited, note) = capped(block, anchor: anchor)
-        let cells = BulkHostParser.spread(block: limited.rows, from: column, columns: limited.columns)
+        // A copied list of addresses lands where the sheet opened, in Name.
+        let start = BulkHostParser.landing(limited, on: column, addresses: rows[anchor...].map(\.address))
+        let cells = BulkHostParser.spread(block: limited.rows, from: start, columns: limited.columns)
         guard !cells.isEmpty else {
             // The note is the REASON when there is one: at the grid's cap
             // `capped` returns no rows and " · grid is full (2000 rows)",
@@ -1189,7 +1458,7 @@ struct AddHostsSheet: View {
             }
             text = HostListCodec.sheetText(entries)
         } else {
-        switch HostListCodec.detect(text) {
+        switch HostListCodec.detect(BulkHostParser.unbroken(text)) {
         case .json:
             guard let entries = HostListCodec.entries(fromJSON: text), !entries.isEmpty else {
                 status = String(localized: "Nothing in \(name) looked like a host.")
@@ -1256,20 +1525,14 @@ struct AddHostsSheet: View {
 
     // MARK: Add
 
-    static let sectionRules = """
-        The subgroup this host goes into, INSIDE the group above — a floor, \
-        a rack, a role. A path goes deeper: Bldg 1/Floor 2. Leave it empty \
-        and the host goes straight into the group. A subgroup you already \
-        have takes it; anything else creates the subgroup. Per row: two \
-        hosts in one paste can go into two different subgroups.
-        """
+    static let sectionRules = String(localized: "The subgroup this host goes into, INSIDE the group above — a floor, a rack, a role. A path goes deeper: Bldg 1/Floor 2. Leave it empty and the host goes straight into the group. A subgroup you already have takes it; anything else creates the subgroup. Per row: two hosts in one paste can go into two different subgroups.")
 
     /// The subgroups that already exist below the group this batch is going
     /// to, as paths — the chevron offers those, and typing anything else
     /// makes a new one. An EMPTY subgroup is offered like any other.
     private var sectionsInChosenGroup: [String] {
         switch groupChoice {
-        case .existing(let id): return GroupTree.relativePaths(below: id, in: model.store.groups)
+        case .existing(let id): return GroupTree.relativePaths(below: id, in: store.groups)
         case .new: return []
         }
     }
@@ -1295,12 +1558,11 @@ struct AddHostsSheet: View {
     /// `BulkHostParser.credentialChoice` then applies the rule the three
     /// meanings come from — text that names no saved credential does NOT fall
     /// back to the default, it is a different login.
-    private func resolved(_ row: DraftHost) -> (credential: Credential?, username: String) {
+    private func resolved(_ row: DraftHost, in lookup: BulkHostParser.CredentialLookup) -> (credential: Credential?, username: String) {
         let text = row.credentialText.trimmingCharacters(in: .whitespacesAndNewlines)
         // The PICK first (by id, while it still describes the cell), then the
         // text rules — one pure function, tested in the harness.
-        let matched = BulkHostParser.resolveCredential(text, picked: row.pickedCredentialID,
-                                                       in: credentialTriples)
+        let matched = lookup.id(for: text, picked: row.pickedCredentialID)
             .flatMap { credentialStore.credential(for: $0)?.id }
         let typedUsername = matched == nil ? text : ""
         let fallback = credentialStore.credential(for: defaultCredentialID)
@@ -1310,7 +1572,7 @@ struct AddHostsSheet: View {
             // A `user@` in the Host / IP cell is a login the user wrote; the
             // default credential is the blanket answer for rows that said
             // nothing, and it does not get to overrule one.
-            addressUser: BulkHostParser.addressUser(row.address),
+            addressUser: BulkHostParser.addressUser(row.address, type: row.type),
             defaultCredential: fallback?.id,
             defaultUsername: fallback?.username ?? ""
         )
@@ -1324,7 +1586,7 @@ struct AddHostsSheet: View {
     private func addressUserWins(_ row: DraftHost) -> Bool {
         guard row.credentialText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let fallback = credentialStore.credential(for: defaultCredentialID) else { return false }
-        let user = BulkHostParser.addressUser(row.address)
+        let user = BulkHostParser.addressUser(row.address, type: row.type)
         return !user.isEmpty && user != fallback.username
     }
 
@@ -1336,10 +1598,9 @@ struct AddHostsSheet: View {
     private func credentialBeatsAddressUser(_ row: DraftHost) -> Bool {
         let text = row.credentialText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty,
-              let id = BulkHostParser.resolveCredential(text, picked: row.pickedCredentialID,
-                                                        in: credentialTriples),
+              let id = credentialLookup.id(for: text, picked: row.pickedCredentialID),
               let credential = credentialStore.credential(for: id) else { return false }
-        let user = BulkHostParser.addressUser(row.address)
+        let user = BulkHostParser.addressUser(row.address, type: row.type)
         return !user.isEmpty && user != credential.username
     }
 
@@ -1361,106 +1622,51 @@ struct AddHostsSheet: View {
     private func meaning(of row: DraftHost) -> String? {
         let trimmed = row.credentialText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        guard let id = BulkHostParser.resolveCredential(trimmed, picked: row.pickedCredentialID,
-                                                        in: credentialTriples),
+        guard let id = credentialLookup.id(for: trimmed, picked: row.pickedCredentialID),
               let credential = credentialStore.credential(for: id) else { return "username" }
         return credential.username.isEmpty ? "credential" : credential.username
     }
 
     private func add() {
-        var hosts: [Host] = []
-        var skipped = 0
-        var repeated = 0
-        for row in usableRows {
-            let (chosen, typedUsername) = resolved(row)
-            let label = row.sectionText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let host = BulkHostParser.makeHost(
-                name: row.name,
-                address: row.address,
-                credentialID: chosen?.id,
-                credentialUsername: chosen?.username,
-                pastedUsername: typedUsername,
-                section: label.isEmpty ? nil : label,
-                noLog: noLog,
-                type: row.type
-            ) else {
-                skipped += 1
-                continue
-            }
-            hosts.append(host)
-        }
-
-        // Every row was unusable: there is nothing to add, and creating an
-        // empty group for it would be worse than saying so.
-        guard !hosts.isEmpty else {
-            dismiss()
-            report(added: 0, existed: 0, skipped: skipped, repeated: repeated,
-                   group: nil, filed: (hosts: 0, sections: 0), hygiene: nil)
+        // Asked again now, not read off the last render: the group can have
+        // gone in between. The sheet stays open whenever nothing is saved —
+        // closing it took every typed row with it.
+        if case .existing = groupChoice, chosenGroup == nil {
+            groupGone(named: nil)
             return
         }
-
-        // The same pass an import or a restore gets: a name is shortened, a
-        // control character is stripped, nothing is dropped. What changed is
-        // REPORTED only for the rows that are written (see below) — the raw
-        // rows are kept for that.
-        let rawRows = hosts
-        _ = ConfigurationHygiene.sanitize(&hosts)
-        // Two rows for the same connection are one host — counted AFTER
-        // hygiene, because that is when two rows can BECOME the same
-        // connection (a stripped control character in an address). Doing it
-        // before meant those two landed as one and the extra was reported as
-        // "already existed", which it never was.
-        let unique = BulkHostParser.deduped(hosts)
-        repeated += hosts.count - unique.count
-        hosts = unique
-        // Counted AFTER hygiene and only over what is new to the target
-        // group: a paste where eleven of twelve rows were already there
-        // filed nothing, whatever the cells said.
-        let existing: [Host]
-        switch groupChoice {
-        // The whole subtree: the merge pairs against it.
-        case .existing(let id): existing = model.store.subtreeHosts(of: id).map(\.host)
-        case .new: existing = []
+        // Every row as the host it makes, and which of them are new: the
+        // preview's own answer (`AddHostsPreview`), so what it showed is what
+        // is saved.
+        let made = hostRows(rows)
+        let warnings = tree(of: made).warnings
+        func count(_ reasons: Set<AddHostsPreview.Warning>) -> Int { warnings.values.count { reasons.contains($0) } }
+        let landing = made.filter { warnings[$0.id]?.skips != true }
+        let hosts = landing.compactMap(\.host)
+        guard !hosts.isEmpty else {
+            status = String(localized: "No hosts were added.")
+            return
         }
-        // `declared` as well: an EMPTY heading in the target group is a real
-        // heading, and a row typed as "floor  2" joins it exactly as it will
-        // when the store writes it. The tree-aware variant, because the depth
-        // rule leaves a labeled row loose in a depth-4 group and the status
-        // line must say what really landed.
-        let filedRoot: UUID?
-        switch groupChoice {
-        case .existing(let id): filedRoot = id
-        case .new: filedRoot = nil
-        }
-        let filed = BulkHostParser.filedSummary(hosts: hosts, existing: existing,
-                                                declared: sectionsInChosenGroup,
-                                                groups: model.store.groups, root: filedRoot)
-        // Only the rows that land: a correction to a row whose target was
-        // already in the group never reached anything, and saying it did was
-        // a report about data that was not written.
-        let hygiene = BulkHostParser.hygieneReport(forRows: rawRows, landingIn: existing)
+        // Counted only over what is new to the target group — `landing` — and
+        // over the real tree, because the depth rule leaves a labeled row
+        // loose in a group at the cap and the line must say what really
+        // landed. `declared` as well: an EMPTY subgroup is a real one, and a
+        // row typed as "floor  2" joins it exactly as it will when the store
+        // writes it.
+        let filed = BulkHostParser.filedSummary(hosts: hosts, existing: [], declared: sectionsInChosenGroup,
+                                                groups: store.groups, root: chosenGroup?.id)
+        // Only the rows that land: a correction to a row that was in the group
+        // already never reached anything.
+        let hygiene = BulkHostParser.hygieneReport(forRows: landing.compactMap(\.raw), landingIn: [])
 
         let stats: GroupImportStats
         let groupName: String
-        switch groupChoice {
-        case .existing(let id):
-            guard let group = model.store.groups.first(where: { $0.id == id }) else {
-                dismiss()
-                DispatchQueue.main.async {
-                    let alert = SheepAlert()
-                    alert.alertStyle = .warning
-                    alert.messageText = String(localized: "That group no longer exists.")
-                    alert.informativeText = String(localized: "Nothing was added.")
-                    alert.addButton(withTitle: String(localized: "OK"))
-                    alert.sheepStyled().runModal()
-                }
-                return
-            }
+        if let group = chosenGroup {
             groupName = group.name
             // `.merge`: hosts whose address+port+username is new are appended
             // and everything already there is left exactly as it is. A paste
             // must never overwrite a host someone configured by hand.
-            stats = model.store.applyImport(
+            stats = store.applyImport(
                 HostGroup(id: group.id, name: group.name, hosts: hosts),
                 action: .merge,
                 replace: [:]
@@ -1468,25 +1674,25 @@ struct AddHostsSheet: View {
             // Each host carries its own subgroup path (`Host.section`), so
             // `applyImport` files them as it adds them — nothing to apply
             // afterwards, and a host that was already there stays where it is.
-        case .new:
+        } else {
             groupName = trimmedNewGroupName
-            let roots = Set(GroupTree.children(of: nil, in: model.store.groups).map(\.id))
+            let roots = Set(GroupTree.children(of: nil, in: store.groups).map(\.id))
             // A taken name was already refused above, so `uniqueGroupName`
             // inside applyImport has nothing to renumber.
-            stats = model.store.applyImport(
+            stats = store.applyImport(
                 HostGroup(name: groupName, hosts: hosts),
                 action: .createNew,
                 replace: [:]
             )
             // The new group goes in the workspace being shown.
-            WorkspaceDefaults.adoptNewRoots(since: roots, groups: model.store.groups)
+            WorkspaceDefaults.adoptNewRoots(since: roots, groups: store.groups)
         }
 
         dismiss()
         report(added: stats.addedHosts,
-               existed: hosts.count - stats.addedHosts,
-               skipped: skipped,
-               repeated: repeated,
+               existed: count([.alreadySaved]) + hosts.count - stats.addedHosts,
+               skipped: count([.invalid, .console]),
+               repeated: count([.repeated]),
                // The name the STORE used: hygiene caps it at 64 characters
                // and `uniqueGroupName` may have renumbered it, so the name
                // typed into the field is not always the name that exists.
@@ -1500,13 +1706,12 @@ struct AddHostsSheet: View {
     /// Deferred a turn like `SidebarView.reportNameTaken`: the sheet is still
     /// on screen while this runs, and an alert stacked on a sheet is a mess.
     private func report(added: Int, existed: Int, skipped: Int, repeated: Int,
-                        group: String?, filed: (hosts: Int, sections: Int), hygiene: String?) {
+                        group: String, filed: (hosts: Int, sections: Int), hygiene: String?) {
         // The COUNT goes on the message line and the rest stays short. (The
         // reason used to be layout — NSAlert left-aligned long text; since
         // 4.2 (2) every alert is a SheepAlert that stays centred, so it is
         // only readability now.)
-        let message = group.map { String(localized: "Added \(added) hosts to “\($0)”.") }
-            ?? String(localized: "No hosts were added.")
+        let message = String(localized: "Added \(added) hosts to “\(group)”.")
         // ONE line for everything, zeros left out, and the words kept short:
         // "4 filed · 2 existed · 1 repeated · 1 skipped." reads at a glance;
         // the same facts as three sentences did not.
@@ -1625,14 +1830,9 @@ struct AddHostsPreviewNode: View {
             .padding(.leading, CGFloat(indent) * SidebarMetrics.step)
             .opacity(node.exists && node.count == 0 ? 0.45 : 1)
             .background(RoundedRectangle(cornerRadius: 4).fill(Theme.accent.opacity(targeted ? 0.25 : 0)))
-            .onDrop(of: [.plainText], isTargeted: $targeted) { providers in
-                guard let provider = providers.first else { return false }
-                _ = provider.loadObject(ofClass: NSString.self) { value, _ in
-                    guard let text = value as? String, let id = UUID(uuidString: text) else { return }
-                    let path = node.path
-                    DispatchQueue.main.async { move(id, path) }
-                }
-                return true
+            .onDrop(of: [AddHostsDrag.type], isTargeted: $targeted) { providers in
+                let path = node.path
+                return AddHostsDrag.row(in: providers) { move($0, path) }
             }
             .help(node.exists ? String(localized: "Saved already") : String(localized: "Made when you press Add"))
             ForEach(node.rows, id: \.row.id) { entry in
@@ -1645,15 +1845,15 @@ struct AddHostsPreviewNode: View {
     }
 
     /// The top node is not indented; each level below it one sidebar step.
-    private var indent: Int { max(0, node.path.split(separator: GroupTree.separator).count) }
+    private var indent: Int { node.names.count }
 
     private func hostRow(_ row: AddHostsPreview.Row, warning: AddHostsPreview.Warning?) -> some View {
+        // The name alone: the address is in the grid beside it (and the tooltip).
         HStack(spacing: 6) {
             Text(row.name).font(.system(size: 12)).lineLimit(1)
                 .foregroundStyle(warning == nil ? Theme.tabText : Theme.warn)
             if warning != nil { Image(systemName: "exclamationmark.triangle").font(.system(size: 10)).foregroundStyle(Theme.warn) }
-            Spacer(minLength: 4)
-            Text(row.address).font(.system(size: 10, design: .monospaced)).foregroundStyle(Theme.dimText).lineLimit(1)
+            Spacer(minLength: 0)
         }
         .frame(height: 20)
         .padding(.leading, CGFloat(indent + 1) * SidebarMetrics.step)
@@ -1661,12 +1861,12 @@ struct AddHostsPreviewNode: View {
         .background(RoundedRectangle(cornerRadius: 4).fill(Theme.ink.opacity(active == row.id ? 0.10 : 0)))
         .contentShape(Rectangle())
         .onTapGesture { select(row.id) }
-        .onDrag { NSItemProvider(object: row.id.uuidString as NSString) }
-        .help(Self.reason(warning) ?? row.address)
+        .onDrag { AddHostsDrag.provider(for: row.id) }
+        .help(Self.reason(warning) ?? row.host?.address ?? row.name)
         .contextMenu {
             Menu("Move to") {
                 ForEach(all) { target in
-                    Button(target.path.isEmpty ? target.name : target.path.replacingOccurrences(of: "/", with: " › ")) { move(row.id, target.path) }
+                    Button(target.names.isEmpty ? target.name : target.names.joined(separator: GroupTree.shownSeparator)) { move(row.id, target.path) }
                 }
             }
         }
@@ -1675,6 +1875,7 @@ struct AddHostsPreviewNode: View {
     static func reason(_ warning: AddHostsPreview.Warning?) -> String? {
         switch warning {
         case .invalid: String(localized: "Skipped at Add: no usable address")
+        case .console: String(localized: "Skipped at Add: a console stays in Recent, not in a group")
         case .alreadySaved: String(localized: "Already saved in this group")
         case .repeated: String(localized: "In this list twice")
         case .tooDeep: String(localized: "Its path is deeper than a subgroup may go: filed at the deepest level allowed")
@@ -1687,12 +1888,14 @@ struct AddHostsPreviewNode: View {
 /// until it has the keyboard — then a soft fill and the accent edge — so the
 /// table reads as a list, not a wall of boxes.
 struct GridCell: ViewModifier {
+    /// The text's distance from the cell's edge; the headings share it.
+    static let inset: CGFloat = 6
     let focused: Bool
     func body(content: Content) -> some View {
         content
             .font(.system(size: 12))
-            .padding(.horizontal, 6)
-            .frame(height: 24)
+            .padding(.horizontal, Self.inset)
+            .frame(height: 22)
             .background(RoundedRectangle(cornerRadius: 5).fill(Theme.ink.opacity(focused ? 0.08 : 0)))
             .overlay(RoundedRectangle(cornerRadius: 5).stroke(Theme.accent.opacity(focused ? 0.8 : 0), lineWidth: 1))
     }

@@ -123,7 +123,7 @@ final class SerialTerminalController: NSObject {
     private let serialWorker: SerialWorker?
     /// The same object when the line is a telnet socket: window size.
     private let telnetWorker: TelnetWorker?
-    var isTelnet: Bool { telnetWorker != nil }
+    var isTelnet: Bool { telnetWorker != nil || isShared }
     /// A telnet server that will not echo: typed text is drawn here.
     private var telnetLocalEcho = false
     private lazy var resizes = ResizeCoalescer { [weak self] cols, rows in self?.telnetWorker?.resize(cols: cols, rows: rows) }
@@ -183,7 +183,8 @@ final class SerialTerminalController: NSObject {
         terminalView.setNeedsFrame()
     }
 
-    init(host: Host, reusingLogger: SessionLogger? = nil) {
+    init(host: Host, reusingLogger: SessionLogger? = nil,
+    ) {
         highlightProvider = VendorHighlightProvider(vendor: host.highlightVendor)
         self.host = host
         // A reconnect keeps appending to the previous session's log file
@@ -373,6 +374,7 @@ final class SerialTerminalController: NSObject {
         }
     }
 
+
     private func startTelnet(_ telnet: TelnetWorker) {
         printNotice("connecting to \(host.address) port \(host.port) (telnet — not encrypted)…")
         openLogIfWanted()
@@ -399,7 +401,7 @@ final class SerialTerminalController: NSObject {
     /// goes out a settle later, once more if the device stays silent.
     private var pagerAnswer = PagerAnswerPlan()
     private var pagerAnswerTimer: DispatchWorkItem?
-    private var pagerAnswerWanted: Bool { AppModel.shared.autoPage || terminalHost.isPacingPaste }
+    private var pagerAnswerWanted: Bool { !isShared && (AppModel.shared.autoPage || terminalHost.isPacingPaste) }
 
     private func armPagerAnswer(generation: Int, afterMilliseconds: Int, retry: Bool) {
         pagerAnswerTimer?.cancel()
@@ -424,6 +426,10 @@ final class SerialTerminalController: NSObject {
     /// Send Break (⌃⌥B): a break condition on the line, for a boot loader
     /// that wants one. The worker reports "break sent" through `onNotice`
     /// when the driver accepted it; here only the refusal is worth a line.
+    /// False = nothing to send one into: a transfer has the line, or no console is behind it.
+    var canSendBreak: Bool {
+        return !isTransferring
+    }
     func sendBreak() {
         if !worker.sendBreak() {
             printNotice(worker.lineOwnedByTransfer ? "a file transfer is running — break not sent"

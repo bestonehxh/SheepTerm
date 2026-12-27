@@ -47,6 +47,16 @@ struct TabStripView: View {
     @State private var widthSettle = 0
     /// The strip's own width: the chips plus the empty bar after them fill it.
     @State private var stripWidth: CGFloat = 0
+    /// What decides where the ＋ goes (`TabStripPlus.isPinned`): the chips
+    /// alone, the ＋, and the room both share.
+    @State private var chipsWidth: CGFloat = 0
+    @State private var trailingWidth: CGFloat = 0
+    @State private var totalWidth: CGFloat = 0
+    private var trailingPinned: Bool {
+        trailing != nil && TabStripPlus.isPinned(chips: chipsWidth, plus: trailingWidth, spacing: Self.chipSpacing, room: totalWidth)
+    }
+
+    private var hasChips: Bool { (showHomeButton && homePlace == .tabStrip) || !model.workspaces.isEmpty }
 
     private static let chipSpacing: CGFloat = 4
     /// How far the chips past a drop gap slide to make room for the ghost.
@@ -60,6 +70,17 @@ struct TabStripView: View {
     @AppStorage(OptimizationPlan.homePlaceKey) private var homePlace = OptimizationPlan.HomePlace.tabStrip
 
     var body: some View {
+        // Chips that fill the bar pushed the ＋ past the edge with them (6.2
+        // (15), the owner): from then on it stands still after the strip and
+        // only the chips scroll.
+        HStack(spacing: Self.chipSpacing) {
+            strip
+            if trailingPinned, let trailing { trailing }
+        }
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { totalWidth = $0 }
+    }
+
+    private var strip: some View {
         // ScrollViewReader so the active tab is brought into view: with many
         // tabs it could sit off-screen with nothing to scroll it back. See
         // `reveal` for when and why it waits a turn.
@@ -75,7 +96,10 @@ struct TabStripView: View {
             // above the row the eye actually reads — the one the traffic
             // lights sit on. Measured against them, not against the frame.
             HStack(spacing: 0) {
-            HStack(spacing: Self.chipSpacing) {
+            // No chip at all (no Home, no tab): an empty stack still takes
+            // the spacing, and the ＋ stood 4 pt off.
+            HStack(spacing: hasChips ? Self.chipSpacing : 0) {
+                HStack(spacing: Self.chipSpacing) {
                 // Home (6.0 (40), the user's pick C): always the first chip,
                 // icon only, no ×; selected while Home is what is shown.
                 if showHomeButton, homePlace == .tabStrip {
@@ -137,9 +161,14 @@ struct TabStripView: View {
                     .id(workspace.id)
                     }
                 }
+                }
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { chipsWidth = $0 }
+                .zIndex(1)      // a dragged chip passes over the ＋
                 // Settings ▸ Optimization ▸ New Tab Button ▸ After Last Tab
                 // (6.1): the ＋ rides right behind the last chip.
-                if let trailing { trailing }
+                if !trailingPinned, let trailing {
+                    trailing.onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { trailingWidth = $0 }
+                }
             }
             // Pointer over the chips = the window is not movable, or the
             // window server turns a chip drag into a window drag (see
@@ -536,6 +565,7 @@ struct TabItemView: View {
         case .web: return Theme.web
         case .files: return isDisconnected ? Theme.destructive : Theme.accent
         case .ping: return Theme.ok
+        case .desktop(let c): return isDisconnected ? Theme.destructive : Theme.badgeColor(c.host.hostType, style: .coloured)
         }
     }
 
@@ -549,6 +579,12 @@ struct TabItemView: View {
         return false
     }
 
+    private var isDesktop: Bool {
+        if case .desktop = tab.content { return true }
+        return false
+    }
+
+
     private var isPing: Bool {
         if case .ping = tab.content { return true }
         return false
@@ -558,7 +594,7 @@ struct TabItemView: View {
     private var iconWidth: CGFloat {
         if isWeb, tab.favicon != nil { return 12 }
         if isPing { return PingTabGlyph.width }
-        return isWeb || isFiles ? 9 : 7
+        return isWeb || isFiles || isDesktop ? 9 : 7
     }
 
     var body: some View {
@@ -571,8 +607,8 @@ struct TabItemView: View {
                     .frame(width: 12, height: 12)
             } else if isPing {
                 PingTabGlyph()
-            } else if isWeb || isFiles {
-                Image(systemName: isFiles ? "folder" : "globe")
+            } else if isWeb || isFiles || isDesktop {
+                Image(systemName: isFiles ? "folder" : isDesktop ? "display" : "globe")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(indicatorColor)
                     .frame(width: 9, height: 9)
@@ -666,12 +702,16 @@ struct TabItemView: View {
                 Button("Save Split…") { AppModel.shared.requestSaveSplit(of: tab.id) }
             }
             Divider()
+            // Panes brought back at launch, all at once (6.1 (35)): in the menu of any kind that can be among them.
             switch tab.content {
-            case .ssh, .serial:
-                // Panes brought back at launch, all at once (6.1 (35)).
+            case .ssh, .serial, .desktop:
                 if AppModel.shared.hasTabsAwaitingConnect {
                     Button("Connect All") { AppModel.shared.connectAllWaiting() }
                 }
+            default: EmptyView()
+            }
+            switch tab.content {
+            case .ssh, .serial:
                 Button("Reconnect") { onReconnect() }
                 if case .ssh = tab.content {
                     Button("Duplicate") { onDuplicate() }
@@ -694,6 +734,13 @@ struct TabItemView: View {
                 Divider()
             case .ping:
                 Button("Restart All") { onReconnect() }
+                Divider()
+            case .desktop(let controller):
+                Button("Reconnect") { onReconnect() }
+                if controller.host.kind == .rdp || controller.isUp {
+                    Button("Send Ctrl+Alt+Del") { controller.sendControlAltDelete() }.disabled(!controller.isUp)
+                    Button("Send Windows Key") { controller.sendWindowsKey() }.disabled(!controller.isUp)
+                }
                 Divider()
             case .local:
                 Button("Copy All Output") { onCopyAllOutput() }

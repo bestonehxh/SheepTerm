@@ -483,3 +483,25 @@ private struct SheepAlertChrome: View {
             .ignoresSafeArea()
     }
 }
+
+extension NSWindow {
+    /// Runs `show` once this window has no sheet, unless `isWanted` says no by
+    /// then. All tabs share one window, and a sheet AppKit queues behind
+    /// another cannot be told from it (6.2 (16)): ending "the attached one"
+    /// closed the user's half-filled Add Host, or answered another tab's
+    /// question.
+    func whenNoSheet(isWanted: @escaping @MainActor () -> Bool, show: @escaping @MainActor () -> Void) {
+        guard isWanted() else { return }
+        guard attachedSheet != nil else { show(); return }
+        final class Watch { var token: NSObjectProtocol? }
+        let watch = Watch()
+        watch.token = NotificationCenter.default.addObserver(forName: NSWindow.didEndSheetNotification, object: self, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                if let token = watch.token { NotificationCenter.default.removeObserver(token) }
+                watch.token = nil
+                // The next turn: the sheet is still attached while this posts.
+                DispatchQueue.main.async { self?.whenNoSheet(isWanted: isWanted, show: show) }
+            }
+        }
+    }
+}

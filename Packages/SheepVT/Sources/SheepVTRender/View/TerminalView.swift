@@ -53,6 +53,14 @@ public final class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValid
         }
     }
 
+    /// A fixed grid: it stays this size whatever the view's, and the text is
+    /// drawn smaller when it would not fit. nil = the view decides, as ever.
+    public var fixedGrid: (cols: Int, rows: Int)? { didSet { rebuildFont() } }
+    /// Everything drawn, the device's bytes and the app's own notices alike.
+    public var onFeed: (([UInt8]) -> Void)?
+    /// The grid changed; beside the delegate's `sizeChanged`.
+    public var onGrid: ((Int, Int) -> Void)?
+
     public var fontSmoothing: Bool {
         didSet {
             guard fontSmoothing != oldValue else { return }
@@ -457,16 +465,30 @@ public final class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValid
     public var cellHeight: CGFloat { max(1, fontSet.metrics.height) }
 
     private func rebuildFont(resizeGrid: Bool = true) {
-        fontSet = FontSet(font: font, scale: backingScale)
+        let fitted = fittedFont()
+        fittedSize = fitted.pointSize
+        fontSet = FontSet(font: fitted, scale: backingScale)
         renderer?.fontSet = fontSet
         renderer?.invalidateRows()
         if resizeGrid { updateGrid() }
         setNeedsFrame()
     }
 
+    private var fittedSize: CGFloat = 0
+    private func fittedFont() -> NSFont {
+        guard let g = fixedGrid, bounds.width > 40, bounds.height > 40 else { return font }
+        var size = font.pointSize
+        while size > 5 {
+            let f = NSFont(descriptor: font.fontDescriptor, size: size) ?? font, m = FontSet(font: f, scale: backingScale).metrics
+            if m.width * CGFloat(g.cols) <= bounds.width, m.height * CGFloat(g.rows) <= bounds.height { return f }
+            size -= 0.5
+        }
+        return NSFont(descriptor: font.fontDescriptor, size: size) ?? font
+    }
+
     public override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
-        updateGrid()
+        if fixedGrid != nil, fittedFont().pointSize != fittedSize { rebuildFont() } else { updateGrid() }
     }
 
     public override func layout() {
@@ -498,8 +520,8 @@ public final class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValid
         // size arrives.
         guard bounds.width >= cellWidth * CGFloat(Terminal.minCols),
               bounds.height >= cellHeight * CGFloat(Terminal.minRows) else { return }
-        let c = max(Terminal.minCols, Int(floor(bounds.width / cellWidth)))
-        let r = max(Terminal.minRows, Int(floor(bounds.height / cellHeight)))
+        let c = fixedGrid?.cols ?? max(Terminal.minCols, Int(floor(bounds.width / cellWidth)))
+        let r = fixedGrid?.rows ?? max(Terminal.minRows, Int(floor(bounds.height / cellHeight)))
         let drawableChanged = updateDrawableSize()
         layoutOverlays()
         // The frame changed under us (live resize, the full-screen animation, a
@@ -517,6 +539,7 @@ public final class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValid
         renderer?.invalidateRows()
         setNeedsFrame()
         delegate?.sizeChanged(self, cols: c, rows: r)
+        onGrid?(c, r)
     }
 
     /// Returns true when the drawable size actually changed.
@@ -580,12 +603,14 @@ public final class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValid
     public func feed(_ bytes: [UInt8]) {
         noteFeed()
         terminal.feed(bytes)
+        onFeed?(bytes)
         paintNow()
     }
 
     public func feed(_ text: String) {
         noteFeed()
         terminal.feed(text)
+        onFeed?(Array(text.utf8))
         paintNow()
     }
 

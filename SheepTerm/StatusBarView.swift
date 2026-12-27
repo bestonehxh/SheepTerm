@@ -162,9 +162,10 @@ struct SleepingSheepView: View {
 }
 
 /// `statusInfo` is a data channel — the app keys on its prefixes
-/// ("disconnected", "ssh2 ·", "serial ·", "· LEGACY") — so it stays English
-/// and only its words are translated here, where it is shown. Technical lines
-/// (cipher, baud, address) pass through as they are.
+/// ("disconnected", "ssh2 ·", "serial ·", "· LEGACY") — so a word it keys on
+/// is sent in English by every kind of tab and translated here, and whatever
+/// shows a status asks this first. Technical lines (cipher, baud, address)
+/// and words nothing keys on, sent translated, pass through as they are.
 enum StatusInfoDisplay {
     static func text(_ info: String?) -> String? {
         guard let info else { return nil }
@@ -246,7 +247,9 @@ struct SessionStatusText: View {
         case .web(let controller):
             return StatusInfoDisplay.text(tab.statusInfo) ?? String(localized: "loading \(WebAddress.displayHost(of: controller.host.address))…")
         case .files(let controller):
-            return tab.statusInfo ?? controller.endpoint.host
+            return StatusInfoDisplay.text(tab.statusInfo) ?? controller.endpoint.host
+        case .desktop(let controller):
+            return StatusInfoDisplay.text(tab.statusInfo) ?? controller.host.address
         case .ping:
             return tab.statusInfo ?? String(localized: "Ping")
         }
@@ -255,7 +258,7 @@ struct SessionStatusText: View {
     private var isRemote: Bool {
         switch tab.content {
         case .ssh, .serial: return true
-        case .local, .web, .files, .ping: return false
+        case .local, .web, .files, .ping, .desktop: return false
         }
     }
 

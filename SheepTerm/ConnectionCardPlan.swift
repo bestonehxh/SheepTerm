@@ -15,6 +15,30 @@ public nonisolated enum RefusedLogin: Sendable, Equatable {
     case target, jumpHost
 }
 
+/// Saved passwords the device turned down in one tab, in memory only. Devices lock an account after a few: what is opened from
+/// that tab (Reconnect, Duplicate, Split, Open File) asks instead of sending one again. Another password, or the same under a
+/// corrected name, goes out; under a name not known yet it does not. Opening the host anew starts without this.
+public nonisolated struct RefusedPasswords: Sendable {
+    /// `hop`: the jump host that refused it (its endpoint), "" for the tab's own host.
+    private var pairs: [(hop: String, user: String, password: String)] = []
+    public init() {}
+    public mutating func note(user: String, password: String?, hop: String = "") {
+        guard let password, !pairs.contains(where: { $0 == (hop, user, password) }) else { return }
+        pairs.append((hop, user, password))
+    }
+    public func has(user: String, password: String, hop: String = "") -> Bool {
+        pairs.contains { $0.hop == hop && $0.password == password && (user.isEmpty || $0.user.isEmpty || $0.user == user) }
+    }
+    /// It got in: no longer refused. The others stay, a saved one that is out of date among them.
+    public mutating func worked(_ password: String, hop: String = "") {
+        pairs.removeAll { $0.hop == hop && $0.password == password }
+    }
+    /// The first of these not refused: a saved password that is out of date gives way to the one typed since.
+    public func first(of passwords: String?..., user: String, hop: String = "") -> String? {
+        passwords.compactMap { $0 }.first { !has(user: user, password: $0, hop: hop) }
+    }
+}
+
 /// The stage track's nodes, Termius-style: connect → host key → user →
 /// password → terminal.
 public nonisolated enum ConnectionStage: Int, CaseIterable, Sendable {
@@ -48,10 +72,19 @@ public nonisolated enum ConnectionCardPlan {
     public static let minPaneHeight: CGFloat = 260
 
     /// Whether the card (one size, every stage) fits in a pane of `pane`;
-    /// if not it goes to the window-centred panel. One rule for every tab
-    /// that shows the card (SSH, Files).
+    /// if not it goes over the middle of the window (`ConnectionCardView.sit`).
+    /// One rule for every tab that shows the card.
     public static func cardFits(card: CGSize, in pane: CGSize) -> Bool {
         pane.width >= card.width + cardMargin && pane.height >= max(minPaneHeight, card.height + cardMargin)
+    }
+
+    /// Several cards over one window, each reached by itself: how far down and right of the middle the `n`th is (up and left
+    /// once there is no more room that way), its buttons always inside the window. Nine panes at most, nine places in the
+    /// smallest window.
+    public static func step(_ n: Int, card: CGSize, in window: CGSize) -> Int {
+        let each = 24, room = max(0, Int(min(window.width - card.width, window.height - card.height) / 2) / each)
+        let at = n % (2 * room + 1)
+        return (at <= room ? at : room - at) * each
     }
 
     /// Whether a question from the worker may put a card up. Not after the tab stopped, and not after the user
@@ -62,9 +95,9 @@ public nonisolated enum ConnectionCardPlan {
     /// What becomes of bytes headed for a session while its connection card is up (6.2 (8), Mac bug hunt SSH #1 / #6).
     /// The SSH worker accepts writes from the moment it starts and types them into the shell the moment it opens, so a
     /// password pasted a second time (⌘V on the host-key / Connecting… / Authenticating… page: the card has no paste,
-    /// the menu action walks on to the terminal view under it) or keys typed while the card sat in its own panel landed
+    /// the menu action walks on to the terminal view under it) or keys typed while the card sat in a window of its own landed
     /// on the device's command line, in its history and in the session log. Nothing passes while the card is up — any
-    /// page, in the pane or in its panel: a typed key beeps; anything else (a paste that got this far, the terminal's
+    /// page, in the pane or over the window: a typed key beeps; anything else (a paste that got this far, the terminal's
     /// own replies, a focus report as the card takes the keyboard) is dropped without a sound — before the shell opens
     /// nothing needs an answer. The card's own fields are not behind this: their field editor takes paste and typing
     /// itself. The same rule on Windows (58e0ee5) and Linux (b2c426a).
@@ -114,7 +147,8 @@ public nonisolated enum ConnectionCardPlan {
     /// A text question. `rejected`: the server turned down the last answer
     /// on this same connection and lets the user try again — the page is
     /// the same one, its field empty, with the red line.
-    public static func question(_ question: Question, rejected: Bool) -> Page {
+    /// `why`: the far end's own words for it (Remote Desktop: "too many attempts" is no wrong password).
+    public static func question(_ question: Question, rejected: Bool, why: String? = nil) -> Page {
         let secure: Bool
         let stage: ConnectionStage
         switch question {
@@ -123,7 +157,7 @@ public nonisolated enum ConnectionCardPlan {
         case .challenge(let hidden): secure = hidden; stage = .password
         }
         let submit = Button.submit(secure ? "Connect" : "Continue")
-        return Page(stage: stage, note: rejected ? rejectionNote(question) : nil,
+        return Page(stage: stage, note: rejected ? rejectionNote(question).map { why ?? $0 } : nil,
                     buttons: [.cancel, submit], returnKey: submit)
     }
 
@@ -156,13 +190,14 @@ public nonisolated enum ConnectionCardPlan {
 
         public init(question: Question?) { self.question = question }
 
-        /// `text` as typed. A username is trimmed; a password is not.
+        /// `text` as typed. A username is trimmed; a password is not, but for a line end: it cannot be typed into the field and
+        /// comes with a copied line.
         public mutating func submit(_ text: String) -> Submit {
             guard let question, !busy else { return .ignored }
             let value: String
             switch question {
             case .username: value = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            case .password, .challenge: value = text
+            case .password, .challenge: value = text.trimmingCharacters(in: .newlines)
             }
             switch question {
             case .username, .password:
@@ -176,6 +211,61 @@ public nonisolated enum ConnectionCardPlan {
 
         public func cancel() -> Cancel {
             busy ? .cancelConnection : .cancelQuestion
+        }
+    }
+
+    /// What is typed between a user name's answer and the password question of the same login: the server takes a moment, and
+    /// "name, Tab, password, Return" is typed in one go. Kept for that question, for no other page.
+    public struct Ahead: Equatable, Sendable {
+        public private(set) var text = ""
+        /// Return came too; what is typed after it is nobody's.
+        public private(set) var submits = false
+        public init() {}
+        /// Whether these characters of a key press were taken: no control character, no function key.
+        public mutating func type(_ characters: String) -> Bool {
+            guard !submits, !characters.isEmpty, characters.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7F && !(0xF700...0xF8FF).contains($0.value) }) else { return false }
+            if selected { text = "" }
+            text += characters; selected = false; return true
+        }
+        public mutating func delete() { if !submits, !text.isEmpty { if selected { clear() } else { text.removeLast() } } }
+        /// ⌘⌫, ⌥⌫ (a hidden field has no words), ⌃U: away with it, as nobody sees what is left.
+        public mutating func clear() { if !submits { text = ""; selected = false } }
+        /// ⌘A: the next letter replaces it.
+        public private(set) var selected = false
+        public mutating func select() { if !submits { selected = !text.isEmpty } }
+        /// A second Return after the name says nothing.
+        public mutating func enter() { if !text.isEmpty { submits = true } }
+        /// A page that hides what is typed, asked for the first time.
+        public static func fits(_ question: Question?, rejected: Bool) -> Bool {
+            switch question {
+            case .password?, .challenge(secure: true)?: return !rejected
+            default: return false
+            }
+        }
+    }
+
+    /// Somebody types on without looking, over a change of page: what was begun for an earlier page, or for none, is meant for
+    /// neither this one nor the shell. All of it goes nowhere until the typing pauses, whatever it is: words are not counted,
+    /// as nobody can tell a user name from a password.
+    /// Nor is a letter taken back: every key renews it, and only the pause ends it (or a press, or Escape).
+    public struct Rest: Equatable, Sendable {
+        /// After a Return, a second is enough.
+        public static let pause = 1.5, afterReturn = 1.0
+        private let until: Double
+        public init(at time: Double, isReturn: Bool) { until = time + (isReturn ? Self.afterReturn : Self.pause) }
+        public func runs(at time: Double) -> Bool { time < until }
+        /// What was typed longest ago may be long over.
+        public static func latest(_ rests: Rest?...) -> Rest? { rests.compactMap { $0 }.max { $0.until < $1.until } }
+        /// Whether the key goes nowhere.
+        public mutating func takes(at time: Double, isReturn: Bool) -> Bool {
+            guard runs(at: time) else { return false }
+            self = Rest(at: time, isReturn: isReturn)
+            return true
+        }
+        /// A key that no field took and nothing kept. A letter begins a rest, any other only renews it.
+        public static func refused(_ rest: Rest?, isLetter: Bool, isReturn: Bool = false, at time: Double) -> Rest? {
+            var rest = rest
+            return isLetter || rest?.takes(at: time, isReturn: isReturn) == true ? Rest(at: time, isReturn: isReturn) : nil
         }
     }
 
@@ -203,6 +293,7 @@ public nonisolated enum ConnectionCardPlan {
     /// NAMED "user@host", the tab chip shows it as is), so the card never
     /// says "admin@admin@10.0.0.1". The one place this rule lives.
     public static func passwordTitle(account: String, name: String) -> String {
+        guard !account.hasPrefix("@") else { return name }   // a login with no user (VNC)
         let user = account.split(separator: "@", maxSplits: 1).first.map(String.init) ?? account
         guard !user.isEmpty else { return name }
         if name.lowercased().hasPrefix(user.lowercased() + "@") { return name }

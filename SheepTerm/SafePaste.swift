@@ -354,6 +354,9 @@ final class SafePastePacer {
         /// The transport refused the line — the session's worker did NOT take
         /// those bytes, so the run must not be reported as finished.
         case inputDiscarded
+        /// The last line was accepted and then lost before it went out
+        /// (`hasUnsentWrites`): it does not count.
+        case lineRefused
         /// A line the worker took did not leave it within
         /// `PaceSchedule.drainCap` (flow control held, far end not reading).
         case deviceNotTakingInput
@@ -394,6 +397,9 @@ final class SafePastePacer {
     ///   prompt for this run; a newer one than the run has seen is progress
     ///   (`PaceSchedule.noteProgress`). nil = never.
     ///
+    /// - Parameter answered: whether the last line is known to have gone out (true
+    ///   unless the session can tell). The run is finished only then.
+    ///
     /// - Parameter baud: the line's speed, for the drain cap (serial); nil =
     ///   unknown (telnet), a flat cap.
     func start(
@@ -404,6 +410,7 @@ final class SafePastePacer {
         lastDeviceByte: @escaping () -> Date? = { nil },
         deviceTail: @escaping () -> [UInt8] = { [] },
         lastPagerAnswer: @escaping () -> Date? = { nil },
+        answered: @escaping () -> Bool = { true },
         baud: Int? = nil,
         progress: @escaping (_ sent: Int, _ total: Int) -> Void,
         completion: @escaping (_ reason: EndReason, _ sent: Int) -> Void
@@ -458,7 +465,12 @@ final class SafePastePacer {
                 case .waitForQuiet:
                     do { try await Task.sleep(for: .milliseconds(PaceSchedule.drainPollMilliseconds)) } catch { return }
                 case .finish:
+                    let sent = ContinuousClock.now
+                    while !answered(), sent.duration(to: .now) < .milliseconds(PaceSchedule.drainFloorMilliseconds) {
+                        do { try await Task.sleep(for: .milliseconds(PaceSchedule.drainPollMilliseconds)) } catch { return }
+                    }
                     guard !Task.isCancelled else { return }
+                    if !answered() { self?.finish(reason: .deviceNotTakingInput); return }
                     self?.finish(reason: .finished)
                     return
                 case .stalled:
@@ -490,7 +502,7 @@ final class SafePastePacer {
         // because a line was counted before its fate was known; a refusal now
         // ends the run through `finish` before the count moves, and this
         // late-arriving stop finds the task already gone.
-        callback?(reason, sentCount)
+        callback?(reason, reason == .lineRefused ? max(0, sentCount - 1) : sentCount)
     }
 
     private func finish(reason: EndReason) {

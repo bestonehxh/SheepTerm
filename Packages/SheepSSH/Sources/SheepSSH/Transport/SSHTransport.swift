@@ -136,6 +136,7 @@ public final class SSHTransport {
     /// Bytes in `heldPayloads`: the owner counts them as backlog, or a rekey
     /// the server never finishes would swallow input unseen and unbounded.
     public private(set) var heldPayloadBytes = 0
+    public var heldPayloadCount: Int { heldPayloads.count }
     /// The version line exactly as received: V_S in the exchange hash must
     /// be the server's bytes, not a lossy UTF-8 round trip of them.
     private(set) var serverVersionBytes: [UInt8] = []

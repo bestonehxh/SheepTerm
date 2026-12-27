@@ -68,7 +68,7 @@ struct HomeBoard: View {
     /// The board, every tile with its size (an old board's sized once, and
     /// saved so on the first edit).
     private var widgets: [HomePlan.Widget] {
-        HomePlan.live(HomePlan.load(stored, newer: storedNewer, groups: store.groups), groups: store.groups,
+        HomePlan.live(HomePlan.load(stored, newer: storedNewer, groups: store.groups, offered: HostType.bulkTypes), groups: store.groups,
                       workspaces: Set(WorkspacePlan.load(workspaceData).workspaces.map(\.id))).map { widget in
             var sized = widget
             sized.size = HomePlan.size(of: widget, oldColumns: storedColumns)
@@ -537,7 +537,7 @@ struct HomeBoard: View {
                     Button(GroupTree.shownPath(of: group.id, in: store.groups)) { add(.group(group.id)) }
                 }
             }
-            Button("Hosts by Type") { add(.types(HostType.bulkTypes.map(\.rawValue))) }
+            Button("Hosts by Type") { add(HomePlan.stored(HostType.bulkTypes)) }
             // A workspace as folders (6.1 (33)).
             Menu("Workspace") {
                 ForEach(plan.workspaces.filter { offered(.workspace($0.id)) }) { workspace in
@@ -612,7 +612,7 @@ struct HomeBoard: View {
                         var types = HomePlan.types(of: w.source)
                         if on { if !types.contains(type) { types.append(type) } } else if types.count > 1 { types.removeAll { $0 == type } }
                         var copy = w
-                        copy.source = .types(HostType.allCases.filter(types.contains).map(\.rawValue))
+                        copy.source = HomePlan.stored(types)
                         return copy
                     })
                 })

@@ -10,6 +10,7 @@
 		5EEB00000000000000000040 /* SheepVTRender in Frameworks */ = {isa = PBXBuildFile; productRef = 5EEB00000000000000000051 /* SheepVTRender */; };
 		5EEB00000000000000000041 /* SheepSSH in Frameworks */ = {isa = PBXBuildFile; productRef = 5EEB00000000000000000053 /* SheepSSH */; };
 		5EEB00000000000000000042 /* SheepJump in Frameworks */ = {isa = PBXBuildFile; productRef = 5EEB00000000000000000055 /* SheepJump */; };
+		5EEB000000000000000000B0 /* SheepRemote in Frameworks */ = {isa = PBXBuildFile; productRef = 5EEB000000000000000000B2 /* SheepRemote */; };
 		5EEB00000000000000000043 /* SheepSync in Frameworks */ = {isa = PBXBuildFile; productRef = 5EEB00000000000000000057 /* SheepSync */; };
 		5EEB000000000000000000A0 /* SheepWeb in Frameworks */ = {isa = PBXBuildFile; productRef = 5EEB000000000000000000A2 /* SheepWeb */; };
 		5EEB000000000000000000A3 /* SheepWebScripts in Frameworks */ = {isa = PBXBuildFile; productRef = 5EEB000000000000000000A4 /* SheepWebScripts */; };
@@ -55,6 +56,7 @@
 				5EEB00000000000000000040 /* SheepVTRender in Frameworks */,
 				5EEB00000000000000000041 /* SheepSSH in Frameworks */,
 				5EEB00000000000000000042 /* SheepJump in Frameworks */,
+				5EEB000000000000000000B0 /* SheepRemote in Frameworks */,
 				5EEB00000000000000000043 /* SheepSync in Frameworks */,
 				5EEB000000000000000000A0 /* SheepWeb in Frameworks */,
 				5EEB000000000000000000A3 /* SheepWebScripts in Frameworks */,
@@ -105,6 +107,7 @@
 				5EEB00000000000000000051 /* SheepVTRender */,
 				5EEB00000000000000000053 /* SheepSSH */,
 				5EEB00000000000000000055 /* SheepJump */,
+				5EEB000000000000000000B2 /* SheepRemote */,
 				5EEB00000000000000000057 /* SheepSync */,
 				5EEB000000000000000000A2 /* SheepWeb */,
 				5EEB000000000000000000A4 /* SheepWebScripts */,
@@ -149,6 +152,7 @@
 				5EEB00000000000000000050 /* XCLocalSwiftPackageReference "Packages/SheepVT" */,
 				5EEB00000000000000000052 /* XCLocalSwiftPackageReference "Packages/SheepSSH" */,
 				5EEB00000000000000000054 /* XCLocalSwiftPackageReference "Packages/SheepJump" */,
+				5EEB000000000000000000B1 /* XCLocalSwiftPackageReference "Packages/SheepRemote" */,
 				5EEB00000000000000000056 /* XCLocalSwiftPackageReference "Packages/SheepSync" */,
 				5EEB000000000000000000A1 /* XCLocalSwiftPackageReference "Packages/SheepWeb" */,
 			);
@@ -352,7 +356,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 14;
+				CURRENT_PROJECT_VERSION = 49;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_PREVIEWS = YES;
@@ -383,7 +387,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 14;
+				CURRENT_PROJECT_VERSION = 49;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_PREVIEWS = YES;
@@ -443,6 +447,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/SheepJump;
 		};
+		5EEB000000000000000000B1 /* XCLocalSwiftPackageReference "Packages/SheepRemote" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/SheepRemote;
+		};
 		5EEB00000000000000000056 /* XCLocalSwiftPackageReference "Packages/SheepSync" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/SheepSync;
@@ -467,6 +475,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 5EEB00000000000000000054 /* XCLocalSwiftPackageReference "Packages/SheepJump" */;
 			productName = SheepJump;
+		};
+		5EEB000000000000000000B2 /* SheepRemote */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5EEB000000000000000000B1 /* XCLocalSwiftPackageReference "Packages/SheepRemote" */;
+			productName = SheepRemote;
 		};
 		5EEB00000000000000000057 /* SheepSync */ = {
 			isa = XCSwiftPackageProductDependency;

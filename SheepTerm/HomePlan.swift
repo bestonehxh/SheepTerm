@@ -314,7 +314,37 @@ enum HomePlan {
         init(from decoder: Decoder) throws { placed = try? Placed(from: decoder) }
     }
 
-    static func load(_ data: Data?, newer: Data? = nil, groups: [HostGroup] = []) -> [Widget] {
+    /// `offered`: the types this Mac can list (`HostType.bulkTypes`), for `completed`.
+    static func load(_ data: Data?, newer: Data? = nil, groups: [HostGroup] = [], offered: [HostType] = []) -> [Widget] {
+        read(data, newer: newer, groups: groups).map { widget in
+            var widget = widget
+            widget.source = completed(widget.source, offered: offered)
+            return widget
+        }
+    }
+
+    /// Types added after type widgets had been saved: a build up to 6.2 (15)
+    /// wrote "every type" as the list of those IT knew.
+    static let addedTypes: [HostType] = [.rdp, .vnc]
+
+    /// The stored form of a type choice. With no added type ticked that is
+    /// written too ("-rdp"), or the list could not be told from an older
+    /// build's "every type". Such a build skips the words it does not know.
+    static func stored(_ types: [HostType]) -> Source {
+        .types(HostType.allCases.filter(types.contains).map(\.rawValue)
+            + (types.contains(where: addedTypes.contains) ? [] : addedTypes.map { "-" + $0.rawValue }))
+    }
+
+    /// A widget an older build saved with every type it offered means every
+    /// type; any other choice is the user's and stays.
+    static func completed(_ source: Source, offered: [HostType]) -> Source {
+        guard case .types(let kinds) = source, !offered.isEmpty,
+              !addedTypes.contains(where: { kinds.contains($0.rawValue) || kinds.contains("-" + $0.rawValue) }),
+              offered.allSatisfy({ addedTypes.contains($0) || kinds.contains($0.rawValue) }) else { return source }
+        return stored(types(of: source) + addedTypes)
+    }
+
+    private static func read(_ data: Data?, newer: Data?, groups: [HostGroup]) -> [Widget] {
         let placed = (newer.flatMap { try? JSONDecoder().decode([LossyPlaced].self, from: $0) } ?? []).compactMap(\.placed).sorted { $0.at < $1.at }
         guard let data, let read = try? JSONDecoder().decode([Lossy].self, from: data) else {
             return defaultWidgets(groups: groups) + placed.map(\.widget)

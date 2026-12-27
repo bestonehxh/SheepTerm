@@ -500,10 +500,13 @@ public final class SSHConnection {
                     finishIfClosed(channel)
                     break
                 }
-                if channel.manualWindow, delivered { channel.owed += UInt64(data.count) }
+                // A type nobody defined is dropped here, so no client will ever
+                // say it consumed it: credited at once.
+                let dropped = type != 94 && dataType != 1
+                if channel.manualWindow, delivered, !dropped { channel.owed += UInt64(data.count) }
                 let taken = min(UInt64(data.count), channel.localWindow)
                 channel.localWindow -= taken
-                if channel.manualWindow {
+                if channel.manualWindow, !dropped {
                     channel.unconsumed += taken
                 } else {
                     channel.consumedSinceAdjust += taken

@@ -113,6 +113,11 @@ final class WebTabController: NSObject {
     /// A two-step sign-in's first step: the user name the user sent, for the
     /// password step that shows none (`WebLoginKey.userForSave`). Memory only.
     private var stepUser: (site: String, user: String, at: Double)?
+    /// What is typed in this tab, for the certificate card that comes up in the middle of it: a Return meant for the page must
+    /// not say No, with the password behind it in the address field.
+    private var typed: ConnectionCardPlan.Rest?
+    private var keyMonitor: Any?
+    private var menuPastes: AnyCancellable?
 
     private static func digest(_ username: String, _ password: String) -> SHA256.Digest {
         SHA256.hash(data: Data((username + "\u{0}" + password).utf8))
@@ -172,6 +177,21 @@ final class WebTabController: NSObject {
             guard let self, !self.closed, self.reloadWhenShown, self.view.window != nil else { return }
             self.recoverAfterCrash()
         }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if let self, card == nil, let window = view.window, event.window === window, let to = window.firstResponder as? NSView, to.isDescendant(of: view) {
+                typed = ConnectionCardView.typed(typed, event)
+            }
+            return event
+        }
+        // Paste chosen in the menu, or in the page's own menu: typing as well, as ⌘V is.
+        menuPastes = NotificationCenter.default.publisher(for: NSMenu.didSendActionNotification).sink { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self, self.card == nil, let item = note.userInfo?["MenuItem"] as? NSMenuItem,
+                      item.action == #selector(NSText.paste(_:)) || item.identifier?.rawValue == "WKMenuItemIdentifierPaste",
+                      let to = self.view.window?.firstResponder as? NSView, to.isDescendant(of: self.view), self.view.window?.isKeyWindow == true else { return }
+                self.typed = .init(at: ProcessInfo.processInfo.systemUptime, isReturn: false)
+            }
+        }
         credentialsWatch = AppModel.shared.credentialStore.$credentials
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.placeKeys() } }
@@ -204,6 +224,9 @@ final class WebTabController: NSObject {
     /// The tab is closing: stop, answer any waiting question, let go.
     func close() {
         closed = true
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+        menuPastes = nil
         view.bar.hideSuggestions()
         settleCard(.cancel)
         // A page dialog still up: end it (its handler answers Cancel).
@@ -237,7 +260,10 @@ final class WebTabController: NSObject {
 
     private func urlChanged() {
         // An empty tab shows the chrome, not WebKit's white page.
+        let hadKeyboard = (view.window?.firstResponder as? NSView)?.isDescendant(of: webView) == true
         webView.isHidden = webView.url == nil
+        // Hidden, it would leave the keyboard with nobody: a No to the certificate, and the next card would not get it.
+        if webView.isHidden, hadKeyboard { view.window?.makeFirstResponder(keyView) }
         view.bar.refresh()
     }
 
@@ -669,20 +695,17 @@ final class WebTabController: NSObject {
         }
     }
 
-    private func showCard(_ question: WebCertificateQuestion) {
-        let header = ConnectionCardHeader(title: host.name, subtitle: question.server,
-                                          windowTitle: "\(host.name) — \(question.server)")
+    func showCard(_ question: WebCertificateQuestion) {
+        let header = ConnectionCardHeader(title: host.name, subtitle: question.server)
         let card = ConnectionCardView(header: header)
         card.model.webTrack = true
+        card.refused = typed
         card.onFocus = { [weak self] in self?.onFocus?() }
         let overlay = ConnectionOverlayView(frame: view.bounds)
         overlay.card = card
+        overlay.onGeometryChange = { [weak card, weak overlay] in if let card, let overlay { card.sit(in: overlay) } }
         view.addSubview(overlay)
-        overlay.addSubview(card)
-        NSLayoutConstraint.activate([
-            card.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
-            card.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
-        ])
+        card.sit(in: overlay)
         self.card = card
         self.overlay = overlay
         card.show(stage: .hostKey, page: .certificate(question)) { [weak self] action in
@@ -698,12 +721,22 @@ final class WebTabController: NSObject {
     }
 
     private func settleCard(_ reply: ConnectionPromptReply) {
-        let hadKeyboard = card?.hasKeyboard ?? false
+        let hadKeyboard = card?.hasKeyboard ?? false, rest = card?.halfTyped
+        overlay?.onGeometryChange = nil
         card?.removeFromSuperview()
         overlay?.removeFromSuperview()
         card = nil
         overlay = nil
-        if hadKeyboard { view.window?.makeFirstResponder(webView) }
+        if hadKeyboard, let window = view.window {
+            window.makeFirstResponder(keyView)
+            // A login typed without looking said No with its first Return: the password must not go into the address, nor to its suggestions.
+            if let rest {
+                StrayKeys(rest) { [weak self] window in
+                    guard let self, card == nil, view.window === window else { return false }
+                    return window.firstResponder === window || (window.firstResponder as? NSView)?.isDescendant(of: view) == true
+                }
+            }
+        }
         if let answer = cardAnswer {
             cardAnswer = nil
             answer.resume(returning: reply)
@@ -1813,6 +1846,8 @@ final class WebBarView: NSView, NSSearchFieldDelegate {
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        // Held on the certificate card, it would load the refused address again as the field gets the keyboard.
+        if control === urlField, selector == #selector(NSResponder.insertNewline(_:)), let e = NSApp.currentEvent, e.type == .keyDown, e.isARepeat { return true }
         if control === urlField, suggestions.isShowing {
             switch selector {
             case #selector(NSResponder.moveDown(_:)):

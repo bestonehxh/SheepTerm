@@ -245,9 +245,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let urls = env["SHEEPTERM_DEBUG_OPEN_URLS"] {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
                 for text in urls.split(separator: " ") {
-                    if let host = ConnectParser.parseConnectBox(String(text)) { AppModel.shared.open(host: host) }
+                    let saved = AppModel.shared.store.groups.flatMap(\.hosts).first { $0.name == text }         // a saved host by its name
+                    if let host = saved ?? ConnectParser.parseConnectBox(String(text)) { AppModel.shared.open(host: host) }
                 }
                 if env["SHEEPTERM_DEBUG_SIDEBAR"] == "1" { AppModel.shared.sidebarShown = true }
+            }
+        }
+        // SHEEPTERM_DEBUG_DESKTOP_STATS=1: the selected desktop's size, codecs, traffic and paints every 5 s.
+        if env["SHEEPTERM_DEBUG_DESKTOP_STATS"] != nil {
+            DesktopTabController.debugTrace = { NSLog("desktop trace: \($0)") }
+            Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in MainActor.assumeIsolated {
+                if case .desktop(let c)? = AppModel.shared.selectedTab?.content { c.pictureStats { NSLog("desktop: \($0)") } }
+            } }
+        }
+        // SHEEPTERM_DEBUG_DESKTOP_ANSWERS="once -bad good": a Remote Desktop card answered on its own, one word every
+        // 1.5 s: once / trust / cancel / again, state = what the card shows, else typed text;
+        // key:<letters> / cmd:<letters> = real key events to the window, wherever its keyboard is (capitals with ⇧).
+        // Throwaway servers only.
+        if let answers = env["SHEEPTERM_DEBUG_DESKTOP_ANSWERS"] {
+            for (i, word) in answers.split(separator: " ").map(String.init).enumerated() {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3 + 1.5 * Double(i)) {
+                    guard case .desktop(let c)? = AppModel.shared.selectedTab?.content else { return }
+                    if word == "state" { NSLog("desktop card: \(c.isUp ? "up" : String(describing: c.card.model.page).prefix(160).description)"); return }
+                    if word == "reconnect" { return c.connect() }
+                    if word.hasPrefix("key:") || word.hasPrefix("cmd:"), let window = c.view.window {
+                        NSLog("desktop keys: keyboard in \(type(of: window.firstResponder as Any)), up \(c.isUp)")
+                        let codes: [Character: UInt16] = ["a": 0, "s": 1, "d": 2, "f": 3, "v": 9, "c": 8, "z": 6, "1": 18]
+                        for letter in word.dropFirst(4) {
+                            var flags: NSEvent.ModifierFlags = word.hasPrefix("cmd:") ? .command : []
+                            if letter.isUppercase { flags.insert(.shift) }
+                            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                                if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags,
+                                                            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                            characters: String(letter), charactersIgnoringModifiers: String(letter), isARepeat: false, keyCode: codes[Character(letter.lowercased())] ?? 0) { window.sendEvent(e) }
+                            }
+                        }
+                        return
+                    }
+                    let action: ConnectionCardAction = switch word {
+                    case "once": .answer(.trustOnce)
+                    case "trust": .answer(.trust)
+                    case "cancel": .close
+                    case "again": .tryAgain
+                    default: .answer(.text(word))
+                    }
+                    c.card.model.onAction?(action)
+                }
             }
         }
         // SHEEPTERM_DEBUG_OPEN_FILES=n: Open Files on the selected SSH tab after n seconds
@@ -481,27 +524,95 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // SHEEPTERM_DEBUG_BROADCAST_PNG=<path>: the Broadcast sheet with several
         // lines in its box (6.1 (51)), rendered off screen. Scratch runs only.
-        if let path = env["SHEEPTERM_DEBUG_BROADCAST_PNG"], PasswordVault.usesMemoryKeychain {
+        // SHEEPTERM_DEBUG_BROADCAST_PNG=<dir>: Broadcast (with and
+        // without tabs), Send Snippet… and Edit Snippets, sample data, off screen.
+        if let dir = env["SHEEPTERM_DEBUG_BROADCAST_PNG"], PasswordVault.usesMemoryKeychain {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                let view = BroadcastSheet(text: "configure terminal\nvlan 10\n   name users\nvlan 20\n   name servers\nend\nshow vlan")
-                    .background(Theme.tabActive).environmentObject(AppModel.shared)
-                let host = NSHostingView(rootView: view)
-                host.appearance = Theme.renderAppearance
-                host.frame.size = host.fittingSize
-                let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: host.frame.width, height: host.frame.height),
-                                      styleMask: .borderless, backing: .buffered, defer: false)
-                window.appearance = Theme.renderAppearance
-                window.contentView = host
-                window.orderFront(nil)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                    host.frame.size = host.fittingSize
-                    window.setContentSize(host.fittingSize)
-                    host.layoutSubtreeIfNeeded()
-                    if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
-                        host.cacheDisplay(in: host.bounds, to: rep)
-                        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+                let model = AppModel.shared
+                model.snippetStore.snippets = [
+                    Snippet(name: "Interface summary", text: "show interfaces status | include connected"),
+                    Snippet(name: "Create VLAN", text: "configure terminal\nvlan {{id}}\n   name {{name=users}}\nend"),
+                    Snippet(name: "Neighbours", text: "show lldp neighbors"),
+                    Snippet(name: "OSPF check", text: "show ip ospf neighbor"),
+                    Snippet(name: "Save config", text: "write memory"),
+                    Snippet(name: "Version", text: "show version | include uptime|Version"),
+                ]
+                let tabs = ["core-sw1", "core-sw2", "access-3f-01", "access-3f-02", "fw-branch"].map {
+                    BroadcastPlan.Candidate(id: UUID(), title: $0, kind: .ssh, status: "ssh2 · aes256-gcm · ed25519")
+                }
+                let lines = "configure terminal\nvlan 10\n   name users\nvlan 20\n   name servers\nend\nshow vlan"
+                let hostRows = "Name\tHost / IP\tGroup\tType\ncore-sw1\t10.20.0.1\tCore\tssh\ncore-sw2\t10.20.0.2\tCore\tssh\naccess-3f-01\tadmin@10.20.3.1\tFloor 3\tssh\nfw-branch\t10.30.0.254\t\tssh\nconsole-1\t10.20.0.50:2001\tCore\ttelnet"
+                let shots: [(String, AnyView, NSSize)] = [
+                    ("broadcast-tabs", AnyView(BroadcastSheet(text: lines, samples: tabs)), NSSize(width: 500, height: 200)),
+                    ("broadcast-empty", AnyView(BroadcastSheet(samples: [])), NSSize(width: 500, height: 200)),
+                    ("snippet-picker", AnyView(SnippetPickerSheet(request: SnippetPickRequest(tabID: UUID()))), NSSize(width: 360, height: 160)),
+                    ("snippets-edit", AnyView(SnippetsSheet()), NSSize(width: 500, height: 200)),
+                    ("snippets-new", AnyView(SnippetsSheet(newText: "show ip route summary")), NSSize(width: 500, height: 200)),
+                    ("addhosts", AnyView(AddHostsSheet(request: AddHostsRequest(groupID: nil, debugPaste: hostRows))), NSSize(width: 780, height: 320)),
+                    ("addhosts-empty", AnyView(AddHostsSheet(request: AddHostsRequest(groupID: nil))), NSSize(width: 780, height: 320)),
+                ]
+                for (name, view, size) in shots {
+                    let host = NSHostingView(rootView: view.background(Theme.tabActive).environmentObject(model))
+                    host.appearance = Theme.renderAppearance
+                    let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: size.width, height: size.height),
+                                          styleMask: .borderless, backing: .buffered, defer: false)
+                    window.appearance = Theme.renderAppearance
+                    window.contentView = host
+                    window.setContentSize(size)
+                    window.orderFront(nil)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        host.layoutSubtreeIfNeeded()
+                        if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                            host.cacheDisplay(in: host.bounds, to: rep)
+                            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+                        }
+                        window.orderOut(nil)
                     }
-                    window.orderOut(nil)
+                }
+                // Each over the app's own window, at true scale: a picture of the
+                // sheet alone is shown enlarged and reads as far too big.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                    guard let main = NSApp.windows.first(where: { isMainTerminalWindow($0) }), let content = main.contentView?.superview ?? main.contentView,
+                          let base = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { return }
+                    content.cacheDisplay(in: content.bounds, to: base)
+                    for (name, _, size) in shots {
+                        guard let sheet = NSImage(contentsOfFile: dir + "/" + name + ".png") else { continue }
+                        let area = content.bounds.size
+                        guard let out = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(area.width) * 2, pixelsHigh: Int(area.height) * 2,
+                                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { continue }
+                        out.size = area
+                        NSGraphicsContext.saveGraphicsState()
+                        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: out)
+                        base.draw(in: NSRect(origin: .zero, size: area))
+                        NSColor.black.withAlphaComponent(0.35).setFill()
+                        NSRect(origin: .zero, size: area).fill(using: .sourceOver)
+                        let spot = NSRect(x: (area.width - size.width) / 2, y: (area.height - size.height) / 2, width: size.width, height: size.height)
+                        let edge = NSBezierPath(roundedRect: spot, xRadius: 10, yRadius: 10)
+                        NSGraphicsContext.saveGraphicsState()
+                        edge.addClip()
+                        sheet.draw(in: spot)
+                        NSGraphicsContext.restoreGraphicsState()
+                        NSColor.white.withAlphaComponent(0.18).setStroke()
+                        edge.stroke()
+                        NSGraphicsContext.restoreGraphicsState()
+                        try? out.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir + "/app-" + name + ".png"))
+                    }
+                }
+                // The real sheet on the real window: can its edges be dragged?
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                    model.showBroadcast = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                        let sheet = NSApp.windows.compactMap(\.attachedSheet).first
+                        let before = sheet?.frame.size ?? .zero
+                        sheet?.setContentSize(NSSize(width: 900, height: 560))
+                        sheet?.contentView?.layoutSubtreeIfNeeded()
+                        let large = sheet?.frame.size ?? .zero
+                        sheet?.setContentSize(NSSize(width: 300, height: 150))
+                        sheet?.layoutIfNeeded()
+                        let text = "large \(large) smallest \(sheet?.frame.size ?? .zero) before \(before) content \(sheet?.contentView?.subviews.first?.frame.size ?? .zero) resizable \(sheet?.styleMask.contains(.resizable) == true) size \(sheet?.frame.size ?? .zero) min \(sheet?.contentMinSize ?? .zero) max \(sheet?.contentMaxSize ?? .zero)"
+                        try? text.write(toFile: dir + "/sheet.txt", atomically: true, encoding: .utf8)
+                    }
                 }
             }
         }
@@ -586,14 +697,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                 let store = AppModel.shared.store
                 let groups = store.groups
-                let rows: [AddHostsPreview.Row] = [
-                    .init(id: UUID(), name: "fw-02", address: "10.0.1.2", port: 22, kind: .ssh, section: "DC 1/Rack A"),
-                    .init(id: UUID(), name: "ap-floor2", address: "10.0.2.1", port: 22, kind: .ssh, section: "DC 1/Rack B"),
-                    .init(id: UUID(), name: "dup-core", address: groups.first?.hosts.first?.address ?? "10.0.0.1", port: 22, kind: .ssh, section: ""),
-                ]
+                let rows = AddHostsPreview.rows([
+                    .init(name: "fw-02", address: "10.0.1.2", section: "DC 1/Rack A"),
+                    .init(name: "ap-floor2", address: "10.0.2.1", section: "DC 1/Rack B"),
+                    .init(name: "dup-core", address: groups.first?.hosts.first?.address ?? "10.0.0.1"),
+                ])
                 let top = AddHostsPreview.tree(rows: rows, root: groups.first?.id, newName: "", groups: groups)
                 let paste = "Name\tHost / IP\tGroup\tType\nfw-02\tadmin@10.0.1.2\tDC 1/Rack A\tssh\nap-floor2\t10.0.2.1\tDC 1/Rack B\tssh\ndup-core\t\(groups.first?.hosts.first?.address ?? "10.0.0.1")\t\tssh\nconsole\t10.0.0.50:2001\tDC 1\ttelnet"
-                let sheet = AddHostsSheet(request: AddHostsRequest(groupID: groups.first?.id, debugPaste: paste, debugReview: env["SHEEPTERM_DEBUG_ADDHOSTS_REVIEW"] == "1"))
+                let sheet = AddHostsSheet(request: AddHostsRequest(groupID: groups.first?.id, debugPaste: paste))
                     .environmentObject(AppModel.shared)
                 let sheetHost = NSHostingView(rootView: sheet)
                 sheetHost.appearance = Theme.renderAppearance
@@ -613,7 +724,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 let view = HStack(alignment: .top, spacing: 20) {
                     SidebarSlot(store: store).frame(height: 640)
-                    AddHostsPreviewNode(node: top, all: AddHostsSheet.flatten(top), active: nil, move: { _, _ in }, select: { _ in })
+                    AddHostsPreviewNode(node: top, all: top.flattened, active: nil, move: { _, _ in }, select: { _ in })
                         .padding(8).frame(width: 230, alignment: .topLeading)
                         .background { ControlFill(zone: .sheet, cornerRadius: 6) }
                 }
@@ -1129,9 +1240,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let sheet = env["SHEEPTERM_DEBUG_SHEET"], sheet.hasPrefix("addhost-") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                 AppModel.shared.closeCurrentWorkspace()
-                let kind: ConnectionKind = sheet == "addhost-web" ? .web : sheet.hasSuffix("telnet") ? .telnet : .ssh
+                let kind: ConnectionKind = sheet == "addhost-web" ? .web : sheet.hasSuffix("telnet") ? .telnet : sheet.hasSuffix("rdp") ? .rdp : sheet.hasSuffix("vnc") ? .vnc : .ssh
                 AppModel.shared.quickConnect = QuickConnectRequest(kind: kind,
-                                                                   addOnly: sheet != "addhost-newssh" && sheet != "addhost-newtelnet")
+                                                                   addOnly: !sheet.hasPrefix("addhost-new"))
             }
         }
         if let name = ProcessInfo.processInfo.environment["SHEEPTERM_DEBUG_SHARE_GROUP"], !name.isEmpty {
@@ -1443,7 +1554,7 @@ struct SheepTermCommands: Commands {
     private var isRemoteSessionSelected: Bool {
         switch model.selectedTab?.content {
         case .ssh, .serial: return true
-        case .local, .web, .files, .ping, nil: return false
+        case .local, .web, .files, .ping, .desktop, nil: return false
         }
     }
 
@@ -1508,6 +1619,8 @@ struct SheepTermCommands: Commands {
             Divider()
             // No shortcut: ⌘T is New Terminal Tab, ⌘N is Hosts ▸ Add Host….
             Button("New Web Tab") { model.newWebTab() }
+            Button("New RDP Tab…") { model.openQuickConnect(.rdp) }.disabled(sheetUp)
+            Button("New VNC Tab…") { model.openQuickConnect(.vnc) }.disabled(sheetUp)
             Button("New Ping Tab") { model.openPing(inNewTab: true) }
             // Main window only — while Settings is key, ⌘⇧W must not close
             // a terminal tab in the background.
@@ -1846,10 +1959,13 @@ struct SheepTermCommands: Commands {
                 ForEach(model.snippetStore.snippets) { snippet in
                     // A snippet with {{variables}} asks in a sheet first.
                     Button(snippet.name) { model.sendSnippet(snippet) }
-                        .disabled(model.selectedTab == nil || isWebSelected || sheetUp)
+                        .disabled(!model.canSendSnippet || sheetUp)
                 }
             }
             Divider()
+            Button("Send Snippet…") { model.openSnippetPicker() }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled(model.snippetStore.snippets.isEmpty || !model.canSendSnippet || sheetUp)
             Button("Edit Snippets…") { model.showSnippets = true }
                 .disabled(sheetUp)
             Divider()
@@ -2130,7 +2246,7 @@ private struct DrawnMenu: View {
         ]
         // The guide (Help ▸ SheepTerm Guide): its own pictures, and a few pages.
         shots.append(("newmenu", AnyView(MenuShot(items: NewItemMenu.entries(model: model).map { $0?.title })), CGSize(width: 286, height: 400)))
-        shots.append(("addhosts", AnyView(AddHostsSheet(request: AddHostsRequest(groupID: nil))), CGSize(width: 760, height: 520)))
+        shots.append(("addhosts", AnyView(AddHostsSheet(request: AddHostsRequest(groupID: nil))), CGSize(width: 780, height: 520)))
         shots.append(("logs", AnyView(LogsView()), CGSize(width: 560, height: 420)))
         for topic in ["connect", "jump", "keys"] {
             shots.append(("guide-\(topic)", AnyView(ManualView(topic: topic)), CGSize(width: 920, height: 680)))
@@ -2189,7 +2305,7 @@ private struct DrawnMenu: View {
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         try? Self.samplePuTTY.write(to: sessions, atomically: true, encoding: .utf8)
         shots.append(("import", AnyView(AddHostsSheet(request: AddHostsRequest(groupID: nil, debugImport: sessions))),
-                      CGSize(width: 760, height: 520)))
+                      CGSize(width: 780, height: 520)))
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         // What's New 6.1 (64), Login banners: a real terminal fed a sample
         // banner the way SSHTerminalController.printBanner prints one

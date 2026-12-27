@@ -43,6 +43,17 @@ struct WorkspaceView: NSViewRepresentable {
     }
 }
 
+/// Behind a part of the window that works with the terminal's selection: a press there leaves it (the AI panel's Attach
+/// Selection acts on release, and the press had dropped what it was to attach).
+struct KeepsSelection: NSViewRepresentable {
+    private static let views = NSHashTable<NSView>.weakObjects()
+    static func isPressed(by event: NSEvent) -> Bool {
+        views.allObjects.contains { $0.window != nil && $0.window === event.window && $0.convert($0.bounds, to: nil).contains(event.locationInWindow) }
+    }
+    func makeNSView(context: Context) -> NSView { let v = NSView(); Self.views.add(v); return v }
+    func updateNSView(_ view: NSView, context: Context) {}
+}
+
 /// What a pane holds: a session's terminal (`SessionTerminalHost`) or a web
 /// page (`WebTabController`). The pane tree only places `paneView`, hands
 /// the keyboard to `keyView`, and tells the content when it leaves the
@@ -71,7 +82,7 @@ extension PaneContent {
     /// dangerous-command card, certificate card): the tree veils the strips
     /// round it too (`PaneVeil`).
     var veilsPane: Bool {
-        paneView.subviews.contains { ($0 as? ConnectionOverlayView)?.veiled == true }
+        paneView.subviews.contains { $0 is ConnectionOverlayView }
     }
 }
 
@@ -171,7 +182,10 @@ final class PaneTreeView: NSView {
     /// the single-tab view always had: never take it from a text field or
     /// the sidebar outline.
     func focusFocusedPane() {
-        guard let state, let focused = keyView(for: state.focused), let window = focused.window else { return }
+        // Asked a turn ago, and another pane was chosen since (several opened in a row on a busy Mac): its own turn is coming.
+        // Taking the keyboard here would choose the old pane again.
+        guard let state, state.focused == AppModel.shared.selectedID,
+              let focused = keyView(for: state.focused), let window = focused.window else { return }
         // A connection question up in the focused pane (4.2 (9)): the keyboard
         // goes to its card instead of the terminal — same restraint.
         if let host = leaves[state.focused]?.content, host.hasPrompt {
@@ -206,7 +220,10 @@ final class PaneTreeView: NSView {
         guard let editor = responder as? NSTextView else { return false }
         var view = editor.delegate as? NSView
         while let current = view {
-            if current is ConnectionCardView { return !current.isDescendant(of: self) }
+            // Its card may float over the window, outside this tree: the pane is asked.
+            if current is ConnectionCardView { return !leaves.values.contains { $0.content.promptHasKeyboard } }
+            // Another pane's own field (a web address after a No to its certificate): that pane is no longer the chosen one.
+            if leaves.contains(where: { $0.key != state?.focused && $0.value === current }) { return false }
             view = current.superview
         }
         return true
@@ -224,12 +241,28 @@ final class PaneTreeView: NSView {
 
     private var clickMonitor: Any?
 
+    /// A press in a pane's own field (a find bar, a web address) chooses that pane as one in its terminal does.
+    private func choosePaneOfField(_ pressed: UUID) {
+        guard let window, window.isKeyWindow || window.isMainWindow, var view = (window.firstResponder as? NSTextView)?.delegate as? NSView, !(window.firstResponder is TerminalView) else { return }
+        while let next = view.superview {
+            if let id = leaves.first(where: { $0.value === view })?.key {
+                if id == pressed, AppModel.shared.selectedID != id { AppModel.shared.selectedID = id }
+                return
+            }
+            view = next
+        }
+    }
+
     /// Left presses in this tree's window, while it is in one: a press
     /// outside a terminal drops its selection (`SelectionDrop`, 6.0 (14)).
     private func watchClicks(_ on: Bool) {
         if on, clickMonitor == nil {
             clickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
                 self?.dropSelections(for: event)
+                // Only the pane pressed: a Ping or Files pane chooses itself, and the caret is still in the old one's field.
+                if let pressed = self?.leaves.first(where: { $0.value.isPressed(by: event) })?.key {
+                    DispatchQueue.main.async { self?.choosePaneOfField(pressed) }
+                }
                 return event
             }
         } else if !on, let monitor = clickMonitor {
@@ -242,11 +275,12 @@ final class PaneTreeView: NSView {
     /// the press is elsewhere in the window (another pane, a header, the tab
     /// strip, the sidebar, the status bar, the backdrop).
     private func dropSelections(for event: NSEvent) {
-        guard let window else { return }
+        guard let window, window.attachedSheet == nil, !KeepsSelection.isPressed(by: event) else { return }
         for leaf in leaves.values where leaf.window === window && !leaf.isHiddenOrHasHiddenAncestor {
             guard let terminal = leaf.terminalView as? TerminalView, terminal.hasSelection else { continue }
             if SelectionDrop.clears(click: event.locationInWindow, terminal: terminal.convert(terminal.bounds, to: nil),
-                                    sameWindow: event.window === window) {
+                                    sameWindow: event.window === window)
+                || event.window === window && !terminal.isPressed(by: event) {        // on another pane's card lying over it
                 terminal.selection.clear()
                 terminal.setNeedsFrame()
             }
@@ -678,9 +712,9 @@ final class PaneLeafView: NSView {
         header.isHidden = true
         header.onClick = { [weak self] in
             guard let self, let window = self.window else { return }
-            // The terminal's focus hook hands the keyboard on to a
-            // connection question's card when one is up.
-            window.makeFirstResponder(self.content.keyView)
+            if AppModel.shared.selectedID != self.session { AppModel.shared.selectedID = self.session }   // a Ping pane does not say so itself
+            // A connection question's card, when one is up, is what takes keys here.
+            if !self.content.hasPrompt || !self.content.focusPrompt() { window.makeFirstResponder(self.content.keyView) }
         }
         content.paneView.autoresizingMask = [.width, .height]
         addSubview(content.paneView)
@@ -899,8 +933,8 @@ final class PaneHeaderView: NSView, NSDraggingSource {
         case .web(let controller):
             let host = WebAddress.displayHost(of: controller.currentURL)
             return host == title ? nil : host
-        case .files, .ping:
-            return status
+        case .files, .ping, .desktop:
+            return StatusInfoDisplay.text(status)
         }
     }
 
@@ -915,6 +949,7 @@ final class PaneHeaderView: NSView, NSDraggingSource {
         case .web: return NSColor(Theme.web)
         case .files: return down ? SheepAlert.destructiveRed : NSColor(Theme.accent)
         case .ping: return NSColor(Theme.ok)
+        case .desktop(let c): return down ? SheepAlert.destructiveRed : NSColor(Theme.badgeColor(c.host.hostType, style: .coloured))
         }
     }
 
@@ -1082,6 +1117,12 @@ final class PaneHeaderView: NSView, NSDraggingSource {
                 add(String(localized: "Save as Host…"), #selector(saveAsHost))
             case .files:
                 run(String(localized: "Reconnect")) { $0.reconnect(tab: $1) }
+            case .desktop(let controller):
+                run(String(localized: "Reconnect")) { $0.reconnect(tab: $1) }
+                if controller.isUp {
+                    run(String(localized: "Send Ctrl+Alt+Del")) { _, _ in controller.sendControlAltDelete() }
+                    run(String(localized: "Send Windows Key")) { _, _ in controller.sendWindowsKey() }
+                }
             case .ping:
                 run(String(localized: "Restart All")) { $0.reconnect(tab: $1) }
             case .local:

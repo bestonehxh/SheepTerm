@@ -1829,7 +1829,7 @@ final class SidebarOutlineCoordinator: NSObject, NSOutlineViewDataSource, NSOutl
                     self?.parent.model.collapseSidebar()
                 }
             }
-            if (host.kind == .ssh || host.kind == .telnet), let targets = PingPlan.addresses(for: host.address) {
+            if PingPlan.canPing(host.kind), let targets = PingPlan.addresses(for: host.address) {
                 add(menu, String(localized: "Ping")) { [weak self] in
                     self?.parent.model.openPing(targets)
                     self?.parent.model.collapseSidebar()
@@ -1864,7 +1864,7 @@ final class SidebarOutlineCoordinator: NSObject, NSOutlineViewDataSource, NSOutl
             }
             if node.id.hasPrefix("recent-") {
                 // Not for a recent of a host that is already saved (no second copy).
-                if host.kind == .ssh || host.kind == .telnet || host.kind == .web,
+                if host.kind == .ssh || host.kind == .telnet || host.kind == .web || host.kind.isRemoteDesktop,
                    !RecentSave.isSaved(host, in: parent.store.groups.flatMap(\.hosts)) {
                     add(menu, String(localized: "Save as Host…")) { [weak self] in self?.parent.model.saveRecentAsHost(host) }
                 }
@@ -2042,9 +2042,10 @@ final class SidebarOutlineCoordinator: NSObject, NSOutlineViewDataSource, NSOutl
     }
 
     private func payload(_ info: NSDraggingInfo) -> Payload? {
+        // Only a drag that began in this app (6.2 (15)): text from another
+        // one that happens to read `host:<id>` must not move a saved host.
+        guard info.draggingSource != nil else { return nil }
         let strings = (info.draggingPasteboard.pasteboardItems ?? []).compactMap { $0.string(forType: .string) }
-        // A drag from another app arrives as one plain string with no items
-        // of ours in it; keep reading that the way this always has.
         let texts = strings.isEmpty
             ? [info.draggingPasteboard.string(forType: .string)].compactMap { $0 }
             : strings

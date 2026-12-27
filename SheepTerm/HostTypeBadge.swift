@@ -29,6 +29,8 @@ extension Theme {
         case .telnet: return pair(light: 0x5B6578, dark: 0xA3AEC2)  // slate
         case .jump: return pair(light: 0xB8336E, dark: 0xF08BB4)    // rose
         case .web: return web                                      // lavender
+        case .rdp: return pair(light: 0x0F7285, dark: 0x5CCFE6)     // cyan
+        case .vnc: return pair(light: 0x5F7A12, dark: 0xB5D365)     // lime
         }
     }
 
@@ -96,6 +98,8 @@ struct HostTypeMenu: View {
         case .telnet: return "Telnet"
         case .serial: return String(localized: "Serial")
         case .web: return "Web"
+        case .rdp: return "RDP"
+        case .vnc: return "VNC"
         case .server: return String(localized: "Server")
         case .docker: return "Docker"
         case .cloud: return String(localized: "Cloud")
@@ -112,7 +116,7 @@ extension HostType {
         [.ssh]
             + (jump && OptimizationPlan.Feature.isOn(.jumpServers) ? [.jump] : [])
             + (OptimizationPlan.Feature.isOn(.telnet) ? [.telnet] : [])
-            + [.web]
+            + [.web, .rdp, .vnc]
     }
 
     /// An SSH host's badge menu (Add Host / Edit Host, before the Name):
@@ -132,7 +136,7 @@ extension HostType {
             case .telnet: return OptimizationPlan.Feature.isOn(.telnet)
             case .serial: return false
             case .server, .docker, .cloud: return OptimizationPlan.Feature.isOn(.cloudDocker)
-            case .ssh, .web: return true
+            case .ssh, .web, .rdp, .vnc: return true
             }
         }
     }

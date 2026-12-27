@@ -23,6 +23,8 @@ struct SnippetVariablesSheet: View {
 
     @State private var values: [String: String] = [:]
     @FocusState private var focusedName: String?
+    /// One form, one Send: a second Return can come before the sheet is gone.
+    @State private var sent = false
 
     private var variables: [SnippetVariables.Variable] { SnippetVariables.variables(in: request.template) }
 
@@ -94,7 +96,8 @@ struct SnippetVariablesSheet: View {
     }
 
     private func send() {
-        guard errors.isEmpty else { return }
+        guard errors.isEmpty, !sent else { return }
+        sent = true
         for variable in variables { SnippetVariableMemory.last[variable.name] = values[variable.name] ?? "" }
         let text = preview
         dismiss()

@@ -133,6 +133,7 @@ final class FileServerModel: ObservableObject {
     /// restarted so the new login applies at once.
     func setLogin(user: String, password newPassword: String) -> String? {
         let user = user.trimmingCharacters(in: .whitespaces)
+        let newPassword = newPassword.trimmingCharacters(in: .newlines)      // a copied line's end
         let pass = newPassword.isEmpty ? password : newPassword
         if let problem = FileServerPlan.loginProblem(user: user, password: pass) { return problem }
         if !newPassword.isEmpty {

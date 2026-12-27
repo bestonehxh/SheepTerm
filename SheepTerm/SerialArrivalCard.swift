@@ -315,7 +315,7 @@ nonisolated enum SerialArrivalCard {
     /// above the status bar and left of the AI panel, so neither is ever
     /// covered): the bottom-right corner; when that overlaps something else
     /// up in the area (`obstacles`: the File Server popover, a connection
-    /// card or its panel, the status HUD / baud hint, a pane header), it
+    /// card, the status HUD / baud hint, a pane header), it
     /// moves straight up until clear of all of them; nil when there is no
     /// clear spot (the card then yields: hidden, its time paused).
     static func frame(area: CGSize, card: CGSize, obstacles: [CGRect]) -> CGRect? {

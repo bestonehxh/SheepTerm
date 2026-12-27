@@ -36,7 +36,7 @@ enum RecentSave: Equatable {
             var host = recent
             if let id = host.credentialID, !credentialExists(id) { host.credentialID = nil }
             return .ssh(host)
-        case .telnet:
+        case .telnet, .rdp, .vnc:
             return .telnet(recent)
         default:
             return .unsupported

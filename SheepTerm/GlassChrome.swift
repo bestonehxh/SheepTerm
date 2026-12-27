@@ -170,18 +170,26 @@ struct HostKindTabs: View {
     }
 
     var body: some View {
-        HStack {
-            Spacer(minLength: 0)
-            Picker("", selection: choice) {
-                ForEach(HostType.formTypes(jump: jump != nil)) { type in
-                    Text(HostTypeMenu.label(type)).tag(type)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            Spacer(minLength: 0)
+        // The segments are as wide as the longest word: six of them with
+        // French "Rebond" are 426 pt in a 400 pt sheet, so they turn small
+        // when they do not fit (363 pt). The row may use the sheet's padding.
+        ViewThatFits(in: .horizontal) {
+            tabs
+            tabs.controlSize(.small)
         }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, -14)
+    }
+
+    private var tabs: some View {
+        Picker("", selection: choice) {
+            ForEach(HostType.formTypes(jump: jump != nil)) { type in
+                Text(HostTypeMenu.label(type)).tag(type)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
     }
 }
 
@@ -200,6 +208,8 @@ struct HostKindSwitch: View {
         case .telnet: return .telnet
         case .serial: return .serial
         case .web: return .web
+        case .rdp: return .rdp
+        case .vnc: return .vnc
         default:
             if jump { return .jump }
             switch badge {

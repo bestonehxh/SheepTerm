@@ -173,6 +173,7 @@ private struct SessionRow: View {
         case .serial(let c): return c.isTelnet ? Theme.accent : Theme.warn
         case .web: return Theme.web
         case .local, .ping: return Theme.ok
+        case .desktop(let c): return Theme.badgeColor(c.host.hostType, style: .coloured)
         default: return Theme.accent
         }
     }
@@ -185,6 +186,7 @@ private struct SessionRow: View {
         case .web: return "Web"
         case .files: return String(localized: "Files")
         case .ping: return "Ping"
+        case .desktop(let c): return c.host.kind.badge
         case .local: return String(localized: "This Mac")
         }
     }

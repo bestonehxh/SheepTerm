@@ -55,6 +55,12 @@ import AppKit
     /// The two "O"s a sender signs off with, still to come.
     private var signOff = ZModem.SignOff()
     private var signOffUntil = 0.0
+    /// The rest of the far end's cancel, still to come (`signOffUntil` bounds it too).
+    private var cancelTail = ZModem.CancelTail()
+    /// Closes the sheet that is asking, or stops waiting to show it.
+    private var dismissQuestion: (() -> Void)?
+    /// Which question is up: an answer to an earlier one is ignored.
+    private var question = 0
     private var timer: Timer?
     private var lastHUD = 0.0
     private var incoming: (handle: FileHandle, part: URL, name: String, size: Int, got: Int, cap: Int64)?
@@ -82,16 +88,35 @@ import AppKit
         case .idle:
             // The sign-off follows the transfer at once or not at all: what
             // the device prints later is never taken for it.
-            if signOff.isWaiting, Self.now() > signOffUntil { signOff.clear() }
-            let bytes = signOff.strip(bytes)
+            if signOff.isWaiting || cancelTail.isOpen, Self.now() > signOffUntil { signOff.clear(); cancelTail.close() }
+            let bytes = cancelTail.strip(signOff.strip(bytes))
             guard UserDefaults.standard.object(forKey: "zmodemOffers") as? Bool ?? true, line.isAvailable(),
                   let found = watcher.scan(bytes) else { return bytes }
             held = found.carried + Array(bytes[found.start...])
+            // `sz` of a file it cannot open offers and gives up in one breath:
+            // no question for that, and its error and the prompt are shown.
+            if let after = ZModem.afterCancel(held) {
+                held = []
+                cancelTail.began(rest: after.rest)
+                signOffUntil = Self.now() + 2
+                return Array(bytes[..<found.start]) + after.shown
+            }
             state = .asking
             ask(found.offer)
             return Array(bytes[..<found.start])
         case .asking:
             held += bytes
+            // The far end gave up while the question was still up (sz / rz
+            // time out after about 100 s): take it down — an answer now would
+            // be typed at the prompt — and show what the device printed since.
+            if let after = ZModem.afterCancel(held) {
+                held = []
+                state = .idle
+                cancelTail.began(rest: after.rest)
+                signOffUntil = Self.now() + 2
+                endQuestion()
+                return after.shown
+            }
             if held.count > 8192 { held.removeFirst(held.count - 8192) }
             return []
         case .receiving(var receiver):
@@ -134,12 +159,35 @@ import AppKit
         guard isBusy else { return }
         discardIncoming()
         finish(notice: nil, error: false)
+        endQuestion()
+    }
+
+    /// Takes the question down with nobody's answer: `state` is not
+    /// `.asking` any more, and a late answer belongs to no question.
+    private func endQuestion() {
+        question += 1
+        let dismiss = dismissQuestion
+        dismissQuestion = nil
+        dismiss?()
     }
 
     // MARK: Asking
 
     private func ask(_ offer: ZModem.Offer) {
         guard let window = line.window() else { refuse(); return }
+        question += 1
+        let mine = question
+        window.whenNoSheet(isWanted: { [weak self] in self?.isAsking(mine) ?? false }) { [weak self] in
+            self?.show(offer, over: window, question: mine)
+        }
+    }
+
+    private func isAsking(_ number: Int) -> Bool {
+        guard number == question, case .asking = state else { return false }
+        return true
+    }
+
+    private func show(_ offer: ZModem.Offer, over window: NSWindow, question mine: Int) {
         switch offer {
         case .sending:
             let alert = SheepAlert()
@@ -147,8 +195,10 @@ import AppKit
             alert.informativeText = String(localized: "The device started a ZMODEM send (sz). Files go to Downloads.")
             alert.addButton(withTitle: String(localized: "Receive"))
             alert.addButton(withTitle: String(localized: "Cancel"))
-            alert.sheepStyled().beginSheetModal(for: window) { [weak self] response in
-                guard let self, case .asking = self.state else { return }
+            let styled = alert.sheepStyled()
+            styled.beginSheetModal(for: window) { [weak self] response in
+                guard let self, self.isAsking(mine) else { return }
+                self.dismissQuestion = nil
                 guard response == .alertFirstButtonReturn else { self.refuse(); return }
                 var receiver = ZModemReceiver(now: Self.now())
                 let out = receiver.start(now: Self.now())
@@ -158,6 +208,9 @@ import AppKit
                 self.begin()
                 self.apply(out)
             }
+            // Its own panel, never "the attached sheet".
+            let asking = styled.window
+            dismissQuestion = { [weak asking] in if let asking { asking.sheetParent?.endSheet(asking, returnCode: .cancel) } }
         case .receiving:
             let panel = NSOpenPanel()
             panel.canChooseFiles = true
@@ -165,8 +218,10 @@ import AppKit
             panel.allowsMultipleSelection = false
             panel.message = String(localized: "The device is waiting for a file (rz).")
             panel.prompt = String(localized: "Send")
+            dismissQuestion = { [weak panel] in panel?.cancel(nil) }
             panel.beginSheetModal(for: window) { [weak self] response in
-                guard let self, case .asking = self.state else { return }
+                guard let self, self.isAsking(mine) else { return }
+                self.dismissQuestion = nil
                 guard response == .OK, let url = panel.url else { self.refuse(); return }
                 let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
                 guard size <= Self.maxSendBytes, let data = try? Data(contentsOf: url) else {

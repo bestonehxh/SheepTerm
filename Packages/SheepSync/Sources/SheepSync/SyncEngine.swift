@@ -414,14 +414,31 @@ public final class SyncEngine {
 
     // MARK: Sign-in
 
+    /// A current ID token; nil = signed out; throws when Google does not say.
+    public func idToken() async throws -> String? {
+        guard let googleAccount else { return nil }
+        do { _ = try await googleAccount.token() } catch GoogleOAuth.OAuthError.invalidGrant {
+            // Google has ended this sign-in. Said now: without an open vault there is never a sync that finds out. A sync in flight
+            // ends first: its own "no longer valid" must not hit whoever signs in next.
+            guard self.googleAccount === googleAccount else { return nil }
+            await supersede(); defer { tearingDown = false }
+            if self.googleAccount === googleAccount { fail(SyncBackendError.notAuthorized) }
+            return nil
+        }
+        guard let token = await googleAccount.idToken() else { throw GoogleOAuth.OAuthError.server("no ID token") }
+        return token
+    }
+
     public func signIn() async {
         guard phase == .signedOut || phase == .notConfigured, config.google.isConfigured else { return }
         phase = .signingIn
         lastError = nil
         epoch &+= 1
         let started = epoch
+        var mine: LoopbackReceiver?
         do {
             let receiver = try LoopbackReceiver(appName: config.appName)
+            mine = receiver
             loopback = receiver
             let pkce = try GoogleOAuth.PKCE.make()
             let expected = try GoogleOAuth.makeState()
@@ -454,15 +471,19 @@ public final class SyncEngine {
             phase = .checkingVault
             await checkVault()
         } catch {
-            loopback?.cancel()
+            mine?.cancel()
+            guard epoch == started else { return }                  // cancelled: another sign-in may be under way
             loopback = nil
-            guard epoch == started else { return }
             phase = .signedOut
             if (error as? GoogleOAuth.OAuthError) != .cancelled { lastError = describe(error) }
         }
     }
 
-    public func cancelSignIn() { loopback?.cancel() }
+    /// At once, however far it has come: Google's reply may still be on its way, and is dropped.
+    public func cancelSignIn() {
+        loopback?.cancel()
+        if phase == .signingIn { epoch &+= 1; loopback = nil; phase = .signedOut }
+    }
 
     // MARK: Incremental scopes (share links)
 
@@ -537,10 +558,13 @@ public final class SyncEngine {
     /// cloud's older copies replace them. Another account, or a vault reset
     /// meanwhile, still starts over (`signIn` / `adopt`).
     public func signOut() async {
+        let leaving = googleAccount
         loopback?.cancel()
         await supersede()
         defer { tearingDown = false }
-        if let googleAccount { await googleAccount.revoke() }
+        if let leaving { await leaving.revoke() }
+        // Pressed twice, and the first one is through: whoever has signed in since stays.
+        guard googleAccount === leaving else { return }
         secrets.delete(Self.sessionAccount)
         sealer = nil
         cachedKeyFile = nil
@@ -995,6 +1019,9 @@ public final class SyncEngine {
 
     private func describe(_ error: Error) -> String {
         switch error {
+        // Google's page has a tick box for Drive, and leaving it empty still signs in.
+        case SyncBackendError.http(403, _) where state.scopes.map({ !$0.contains(GoogleOAuth.driveScope) }) ?? false:
+            return "Google Drive was not allowed at sign-in. Sign out, sign in again and tick Google Drive."
         case VaultCryptoError.wrongPassphrase: return "That passphrase does not open this vault."
         case VaultCryptoError.damaged("data file header"):
             // Only a pre-release test build ever wrote a data file without

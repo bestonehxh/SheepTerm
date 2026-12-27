@@ -1,6 +1,6 @@
 import Foundation
 
-/// Import and export of saved SSH hosts (6.0 (57), the user: "JSON, CSV and
+/// Import and export of saved hosts (6.0 (57), the user: "JSON, CSV and
 /// OpenSSH ~/.ssh/config"). Pure text in, text out — the harness checks it
 /// (`Tests/tests/HostListCodecTests.swift`).
 ///
@@ -51,16 +51,18 @@ nonisolated enum HostListCodec {
 
     // MARK: Export
 
-    /// Every saved SSH host (Jump Servers and labels included), in sidebar
-    /// order. `username`: the host's own, else its credential's — a name is
-    /// not a secret; the password it unlocks never leaves the Keychain.
+    /// Every saved host Add Hosts can read back (SSH with its Jump Servers and
+    /// labels, Telnet, Web, RDP, VNC), in sidebar order. `username`: the
+    /// host's own, else its credential's — a name is not a secret; the
+    /// password it unlocks never leaves the Keychain.
     @MainActor static func entries(groups: [HostGroup], username: (Host) -> String) -> [Entry] {
         let all = groups.flatMap(\.hosts)
         return GroupTree.preorder(groups).flatMap { group, _ -> [Entry] in
             let path = GroupTree.path(of: group.id, in: groups).joined(separator: "/")
-            return group.hosts.filter { $0.kind == .ssh }.map { host in
+            return group.hosts.filter { exports($0.kind) }.map { host in
                 var entry = Entry(name: host.name, address: host.address, port: host.port, user: username(host),
                                   type: host.hostType?.rawValue ?? "ssh", group: path, id: host.id)
+                guard host.kind == .ssh else { return entry }
                 switch JumpTarget.resolve(host: host, saved: all, groups: groups) {
                 case .saved(let bastion): entry.jump = bastion.name; entry.jumpID = bastion.id
                 case .spec(let bastion):
@@ -74,6 +76,19 @@ nonisolated enum HostListCodec {
         }
     }
 
+    static func exports(_ kind: ConnectionKind) -> Bool {
+        switch kind {
+        case .ssh, .telnet, .web, .rdp, .vnc: return true
+        // A console is not filed in a group; This Mac and saved splits are not hosts to connect to.
+        case .serial, .local, .split, .unsupported: return false
+        }
+    }
+
+    /// The entries an OpenSSH config has no place for.
+    static func notInSSHConfig(_ entries: [Entry]) -> Int { entries.count { kind($0) != .ssh } }
+
+    private static func kind(_ e: Entry) -> ConnectionKind { HostType(rawValue: e.type)?.kind ?? .ssh }
+
     static func export(_ entries: [Entry], as format: Format) -> String {
         switch format {
         case .json: json(entries)
@@ -85,6 +100,9 @@ nonisolated enum HostListCodec {
     static func json(_ entries: [Entry]) -> String {
         let list: [[String: Any]] = entries.map { e in
             var object: [String: Any] = ["name": e.name, "host": e.address, "port": e.port, "type": e.type]
+            if kind(e).isRemoteDesktop { object["host"] = desktopLink(e, user: false) }
+            // A web host's port is in its URL.
+            if kind(e) == .web { object["port"] = nil }
             if !e.user.isEmpty { object["user"] = e.user }
             if !e.group.isEmpty { object["group"] = e.group }
             if let jump = e.jump, !jump.isEmpty { object["jump"] = jump }
@@ -98,16 +116,18 @@ nonisolated enum HostListCodec {
     /// the user and port ride in the Host cell as user@host:port.
     static func csv(_ entries: [Entry]) -> String {
         func field(_ s: String) -> String {
-            s.contains(where: { $0 == "," || $0 == "\"" || $0.isNewline }) ? "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : s
+            // A row that starts with "#" would be a comment.
+            s.hasPrefix("#") || s.contains(where: { $0 == "," || $0 == "\"" || $0.isNewline }) ? "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : s
         }
         var lines = ["Name,Host / IP,Group,Type"]
-        for e in entries { lines.append([e.name, target(e), e.group, e.type].map(field).joined(separator: ",")) }
+        for e in entries.map(cellSafe) { lines.append([e.name, kind(e).isRemoteDesktop ? desktopLink(e, user: true) : target(e), e.group, e.type].map(field).joined(separator: ",")) }
         return lines.joined(separator: "\n") + "\n"
     }
 
     /// `Host <alias>` blocks; the alias is the name with what ssh would not
-    /// take (spaces, wildcards) turned into "-".
-    static func sshConfig(_ entries: [Entry]) -> String {
+    /// take (spaces, wildcards) turned into "-". SSH hosts only.
+    static func sshConfig(_ all: [Entry]) -> String {
+        let entries = all.filter { kind($0) == .ssh }
         var out = ["# Exported from SheepTerm — no passwords or keys."]
         // First every block's alias, then the blocks: a ProxyJump to a saved
         // bastion names the alias THAT block got, "-2" and all.
@@ -158,20 +178,126 @@ nonisolated enum HostListCodec {
         return squeezed.isEmpty ? "host" : squeezed
     }
 
+    /// An RDP or VNC host in a file: `rdp://admin@[10.0.0.5]:3389/`. Builds
+    /// up to 6.2 (15) do not know these types and read the row as SSH; the
+    /// closing "/" after the port makes them refuse it (skipped, and said so)
+    /// instead of saving a wrong SSH host. In JSON they put brackets round an
+    /// address with ":" in it, so the host needs its own. `user`: the CSV has
+    /// no other place for it; one a link cannot hold is left out.
+    private static func desktopLink(_ e: Entry, user: Bool) -> String {
+        let host = e.address.hasPrefix("[") ? e.address : "[\(e.address)]"
+        // What would end the user in a link is escaped (`DesktopPlan.parse` reads it).
+        let escaped = e.user.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "%/:?#").inverted) ?? ""
+        let name = user && !escaped.isEmpty && !e.user.contains(where: \.isWhitespace) ? escaped + "@" : ""
+        // Under 100, `:80` would be a VNC display.
+        return "\(e.type)://\(name)\(host)\(e.type == "vnc" && e.port < 100 ? "::" : ":")\(e.port)/"
+    }
+
+    /// The parts of an `rdp://` / `vnc://` link in a JSON file's host field, its login taken out.
+    private static func desktopParts(_ text: String) -> (type: String, address: String, port: Int?)? {
+        guard let end = text.range(of: "://"), let kind = HostType(rawValue: text[..<end.lowerBound].lowercased())?.kind,
+              kind.isRemoteDesktop else { return nil }
+        var rest = String(text[end.upperBound...].prefix { $0 != "/" && $0 != "?" && $0 != "#" })
+        var port: Int?
+        if ConnectParser.typedPort(rest), let colon = rest.lastIndex(of: ":"), let n = Int(rest[rest.index(after: colon)...]) {
+            port = kind.port(typed: n, in: rest)
+            rest = String(rest[..<colon])
+            if rest.hasSuffix("]:") { rest.removeLast() }
+        }
+        if rest.hasPrefix("["), rest.hasSuffix("]") { rest = String(rest.dropFirst().dropLast()) }
+        // `kvm::5901` without brackets is neither a name nor IPv6: refused, not saved as an address.
+        if rest.contains(":"), !ConnectParser.looksLikeIPv6(rest) { return nil }
+        return rest.isEmpty ? nil : (kind.rawValue, rest, port)
+    }
+
+    /// The Host cell has no place for a user with a space (`John Doe`): the
+    /// host goes without it, not left out. A web address encodes it.
+    private static func cellSafe(_ e: Entry) -> Entry {
+        guard !WebAddress.hasWebScheme(e.address), e.user.contains(where: \.isWhitespace) else { return e }
+        var e = e
+        e.user = ""
+        return e
+    }
+
+    /// A JSON file's host field without the login in it: the address, and the
+    /// user. A password there is never kept. `kvm`, `bob@10.0.0.1`,
+    /// `https://bob:pw@nas/x`, `ssh://bob@sw`.
+    private static func withoutLogin(_ text: String, web: Bool) -> (address: String, user: String) {
+        let start = WebAddress.hasScheme(text) ? text.range(of: "://")!.upperBound : text.startIndex
+        // `https:///bob:pw@nas`, `//bob:pw@nas`: slashes too many are no part of the user.
+        if text[start...].hasPrefix("/") { return withoutLogin(String(text[..<start]) + String(text[start...].drop { $0 == "/" }), web: web) }
+        // No page, no link: a query is not kept (`kvm?VncPassword=…`).
+        if !web, start == text.startIndex, let mark = WebAddress.queryStart(text[...]) {
+            let host = text[..<mark]
+            return withoutLogin(String(host.hasSuffix("/") ? host.dropLast() : host), web: false)
+        }
+        // Only a link or a web page has a path, a query or a fragment.
+        let end = web || start > text.startIndex ? WebAddress.authorityEnd(text[start...], web: web, path: !kindOfLink(text).isRemoteDesktop) : text.endIndex
+        guard let at = text[start..<end].lastIndex(of: "@") else { return (text, "") }
+        // `ssh://bob;fingerprint=…@sw`: a parameter is no part of the user.
+        let ssh = text[..<start].lowercased() == "ssh://"
+        let user = String(text[start..<at].prefix { $0 != ":" && !(ssh && $0 == ";") })
+        return (String(text[..<start]) + String(text[text.index(after: at)...]), start == text.startIndex ? user : user.removingPercentEncoding ?? user)
+    }
+
+    /// An rdp:// / vnc:// link that `desktopParts` refused stays refused.
+    private static func kindOfLink(_ text: String) -> ConnectionKind {
+        text.range(of: "://").flatMap { HostType(rawValue: text[..<$0.lowerBound].lowercased())?.kind } ?? .ssh
+    }
+
+    /// `ssh://sw/` with the port given beside it: `ssh://sw:2222/`. The
+    /// link's own port wins.
+    private static func link(_ text: String, port: Int) -> String {
+        guard let start = text.range(of: "://")?.upperBound else { return text }
+        let end = text[start...].firstIndex { $0 == "/" || $0 == "?" || $0 == "#" } ?? text.endIndex
+        let authority = String(text[start..<end])
+        guard !authority.isEmpty, !ConnectParser.typedPort(authority) else { return text }
+        let host = authority.lastIndex(of: "@").map { authority.index(after: $0) } ?? authority.startIndex
+        let bare = authority[host...].contains(":") && !authority[host...].hasPrefix("[")
+        let whole = bare ? "\(authority[..<host])[\(authority[host...])]" : authority
+        return "\(text[..<start])\(whole):\(port)\(text[end...])"
+    }
+
     /// user@host:port as Add Hosts writes it; an IPv6 address in brackets.
     static func target(_ e: Entry) -> String {
-        let host = e.address.contains(":") && !e.address.hasPrefix("[") ? "[\(e.address)]" : e.address
-        return (e.user.isEmpty ? "" : e.user + "@") + host + (e.port == 22 || e.port <= 0 ? "" : ":\(e.port)")
+        if let scheme = e.address.range(of: "://"), WebAddress.hasScheme(e.address) {
+            // Escaped, as a link has it. A telnet:// link takes no user.
+            guard !e.user.isEmpty, !e.address.lowercased().hasPrefix("telnet://"), !e.address[scheme.upperBound...].prefix(while: { $0 != "/" }).contains("@"),
+                  let user = e.user.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._"))) else { return e.address }
+            return e.address[..<scheme.upperBound] + user + "@" + e.address[scheme.upperBound...]
+        }
+        var user = e.user.isEmpty ? "" : e.user + "@"
+        // `b?x=1@sw` would be read as a query: a link instead, the user escaped.
+        if WebAddress.queryStart(e.user[...]) != nil {
+            let name = e.user.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._"))) ?? ""
+            // Server and Jump are ssh; a telnet link takes no user.
+            let kind = HostType(rawValue: e.type)?.kind ?? .ssh
+            user = kind == .telnet ? "" : (kind.isRemoteDesktop ? kind.rawValue : "ssh") + "://\(name)@"
+        }
+        // An ssh link is unescaped whole: a zone's "%" (`fe80::1%12`) too.
+        let address = user.hasPrefix("ssh://") ? e.address.replacingOccurrences(of: "%", with: "%25") : e.address
+        // A port written in the address is read by the cell itself.
+        if ConnectParser.typedPort(e.address) { return e.address.contains("@") ? e.address : user + address }
+        let host = e.address.contains(":") && ConnectParser.looksLikeIPv6(e.address) ? "[\(address)]" : address
+        if let kind = HostType(rawValue: e.type)?.kind, kind.isRemoteDesktop {
+            // Under 100, `host:80` would be a VNC display.
+            if kind == .vnc, e.port < 100 { return user + (host.hasPrefix("[") ? host : "[\(host)]") + "::\(e.port)" }
+            return user + host + (e.port == kind.defaultPort ? "" : ":\(e.port)")
+        }
+        return user + host + (e.port == (e.type == "telnet" ? Host.defaultTelnetPort : 22) || e.port <= 0 ? "" : ":\(e.port)")
     }
 
     // MARK: Import
 
     /// JSON when it starts like JSON, an ssh config when it has `Host` blocks,
     /// else the CSV / pasted-table path Add Hosts already has.
-    static func detect(_ text: String) -> Format {
+    @MainActor static func detect(_ text: String) -> Format {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // "[" alone is not JSON: a CSV can start with "[2001:db8::1]:22".
         if (trimmed.hasPrefix("[") || trimmed.hasPrefix("{")), entries(fromJSON: trimmed) != nil { return .json }
+        // A table with its header is no ssh config, whatever its hosts are
+        // called ("Host Server 1", "User Switch 1").
+        if let columns = BulkHostParser.block(from: text).columns, columns.count > 1 { return .csv }
         // `scan`, not `keyword`: a Host line with an unclosed quote is still a
         // Host line — the file goes the ssh-config way and is refused with its
         // line number (Fable round 17).
@@ -202,10 +328,36 @@ nonisolated enum HostListCodec {
                 return nil
             }
             guard let address = text(["host", "hostname", "address", "ip"]) else { return nil }
-            var entry = Entry(name: text(["name", "label", "alias"]) ?? address, address: address)
-            if let port = text(["port"]).flatMap(Int.init), (1...65535).contains(port) { entry.port = port }
-            entry.user = text(["user", "username"]) ?? ""
-            entry.type = text(["type", "kind"]).flatMap { HostType(word: $0)?.rawValue } ?? "ssh"
+            let type = text(["type", "kind"]).flatMap { HostType(word: $0) } ?? .ssh
+            let web = WebAddress.hasWebScheme(address) || type == .web && !WebAddress.hasScheme(address)
+            let bare = withoutLogin(address, web: web)
+            var entry = Entry(name: text(["name", "label", "alias"]) ?? bare.address, address: bare.address)
+            let port = text(["port"]).flatMap(Int.init).flatMap { (1...65535).contains($0) ? $0 : nil }
+            // The login in the address is the host's own; for a web page the
+            // one given beside it is.
+            let given = text(["user", "username"]) ?? ""
+            entry.user = bare.user.isEmpty || web && !given.isEmpty ? given : bare.user
+            entry.type = type.rawValue
+            let link = desktopParts(bare.address)
+            if let link {
+                entry.type = link.type
+                entry.address = link.address
+                if entry.name == bare.address { entry.name = link.address }
+            }
+            entry.port = link?.port ?? port ?? kind(entry).defaultPort
+            // Type web with a bare address: https, as Add Hosts reads it.
+            if kind(entry) == .web, !WebAddress.hasScheme(entry.address) {
+                entry.address = "https://" + (ConnectParser.looksLikeIPv6(entry.address) && !ConnectParser.typedPort(entry.address) && entry.address.contains(":") ? "[\(entry.address)]" : entry.address)
+            }
+            // A web address keeps its port in the URL: one given beside it goes there.
+            if WebAddress.hasWebScheme(entry.address) {
+                if let port, var url = URLComponents(string: entry.address), url.port == nil, port != (url.scheme?.lowercased() == "http" ? 80 : 443) {
+                    url.port = port
+                    entry.address = url.string ?? entry.address
+                }
+            } else if !kindOfLink(entry.address).isRemoteDesktop, let port, WebAddress.hasScheme(entry.address) {
+                entry.address = Self.link(entry.address, port: port)
+            }
             entry.group = text(["group", "folder", "path"]) ?? ""
             entry.jump = text(["jump", "proxyjump"])
             return entry
@@ -279,7 +431,10 @@ nonisolated enum HostListCodec {
                     continue
                 }
                 func option(_ k: String) -> String? { before[k] ?? block.options[k] ?? after[k] }
-                var entry = Entry(name: alias, address: option("hostname") ?? alias)
+                // ssh's two tokens for a HostName: %h the alias, %% a "%".
+                let address = option("hostname")?.components(separatedBy: "%%")
+                    .map { $0.replacingOccurrences(of: "%h", with: alias) }.joined(separator: "%")
+                var entry = Entry(name: alias, address: address ?? alias)
                 if let port = option("port").flatMap(Int.init), (1...65535).contains(port) { entry.port = port }
                 entry.user = option("user") ?? ""
                 // One hop only: the first of a chain.
@@ -342,9 +497,16 @@ nonisolated enum HostListCodec {
     /// Rows for Add Hosts, through the parser a paste uses: a tab-separated
     /// table with its header (Name, Host / IP, Group, Type).
     static func sheetText(_ entries: [Entry]) -> String {
-        func cell(_ s: String) -> String { s.replacingOccurrences(of: "\t", with: " ").replacingOccurrences(of: "\n", with: " ") }
+        // One line each, whatever kind of line break is in it. In quotes, a
+        // name that starts with "#" is no comment (the reader takes them off).
+        func cell(_ s: String) -> String {
+            let line = String(s.map { $0 == "\t" || $0.isNewline ? " " : $0 })
+            return line.hasPrefix("#") || line.count > 1 && line.hasPrefix("\"") && line.hasSuffix("\"") ? "\"\(line)\"" : line
+        }
         var lines = ["Name\tHost / IP\tGroup\tType"]
-        for e in entries { lines.append([e.name, target(e), e.group, e.type].map(cell).joined(separator: "\t")) }
+        for e in entries.map(cellSafe) {
+            lines.append([e.name, target(e), e.group, e.type].map(cell).joined(separator: "\t"))
+        }
         return lines.joined(separator: "\n")
     }
 
@@ -397,6 +559,8 @@ nonisolated enum HostListCodec {
             (.jump, "jump, bastion", "Bastion-01", "ops@192.0.2.1"),
             (.telnet, "telnet", "Old-Switch", "10.0.0.50:23"),
             (.web, "web, https", "FortiGate GUI", "https://192.168.1.99"),
+            (.rdp, "rdp", "Win-Server", "admin@192.0.2.30"),
+            (.vnc, "vnc", "Office-Mac", "192.0.2.40"),
         ]
 
         static let csv = """

@@ -124,6 +124,19 @@ private let trackingModes = ["9", "1000", "1002", "1003"]
         }
     }
 
+    /// The first responder hears of moves over what lies on it: another pane's login card, over the middle of the window.
+    @Test func motionOverACardOnTopIsNotReported() {
+        let rig = Rig(gated: false, focused: true), content = rig.window.contentView!
+        rig.view.feed("\u{1b}[?1003h\u{1b}[?1006h")
+        let card = NSView(frame: content.bounds)
+        content.superview!.addSubview(card, positioned: .above, relativeTo: content)
+        rig.view.mouseMoved(with: rig.mouse(.mouseMoved))
+        #expect(rig.delegate.sent.isEmpty)
+        card.removeFromSuperview()
+        rig.view.mouseMoved(with: rig.mouse(.mouseMoved))
+        #expect(!rig.delegate.sent.isEmpty, "and without the card it is")
+    }
+
     @Test func afterTheFocusingClickTheSameGestureIsReported() {
         let rig = Rig(gated: true, focused: false)
         rig.view.feed("\u{1b}[?1000h\u{1b}[?1006h")

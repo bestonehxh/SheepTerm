@@ -142,7 +142,8 @@ nonisolated final class FTPClient: RemoteFileClient, @unchecked Sendable {
             let name = anonymous ? "anonymous" : endpoint.username
             var reply = try command(op, "USER \(try clean(name))")
             if reply.code == 331 || reply.code == 332 {
-                if anonymous, endpoint.password == nil {
+                // A password never goes with this name: whoever set it meant an account of his own.
+                if anonymous {
                     reply = try command(op, "PASS anonymous@")
                 } else {
                     guard let password = endpoint.password else { throw RemoteFileError.passwordRequired }

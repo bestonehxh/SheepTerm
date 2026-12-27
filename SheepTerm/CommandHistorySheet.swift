@@ -61,7 +61,8 @@ struct CommandHistorySheet: View {
                                     .font(.system(size: 12, design: .monospaced))
                                     .lineLimit(1)
                                     .truncationMode(.middle)
-                                    .padding(.horizontal, 8)
+                                    .padding(.leading, 8)
+                                    .padding(.trailing, index == selection ? 34 : 8)
                                     .padding(.vertical, 4)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .background(index == selection ? Theme.accent.opacity(0.28) : Color.clear,
@@ -69,6 +70,7 @@ struct CommandHistorySheet: View {
                                     .contentShape(Rectangle())
                                     .onTapGesture(count: 2) { pick(at: index, in: lines) }
                                     .onTapGesture { selection = index }
+                                    .overlay(alignment: .trailing) { if index == selection { saveButton(line) } }
                                     .id(index)
                                     .help(line)
                             }
@@ -83,7 +85,7 @@ struct CommandHistorySheet: View {
                 // "…": a confirmation follows.
                 Button("Remove History for This Host…", role: .destructive) {
                     dismiss()
-                    DispatchQueue.main.async { model.clearCommandHistoryForCurrentHost() }
+                    DispatchQueue.main.async { model.clearCommandHistory(key: request.key, title: request.title) }
                 }
                 .foregroundStyle(Theme.destructive)
                 .disabled(all.isEmpty)
@@ -108,6 +110,17 @@ struct CommandHistorySheet: View {
         guard count > 0 else { return .handled }
         selection = min(max(selection + delta, 0), count - 1)
         return .handled
+    }
+
+    /// On the selected row: Edit Snippets opens with the line as a new one.
+    private func saveButton(_ line: String) -> some View {
+        Button {
+            model.afterSheet = { model.snippetDraft = line; model.showSnippets = true }
+            dismiss()
+        } label: { Image(systemName: "text.badge.plus") }
+            .buttonStyle(ChromeIconButtonStyle(width: 24, height: 20))
+            .help("Save as Snippet")
+            .padding(.trailing, 4)
     }
 
     private func pick(at index: Int, in lines: [String]) {

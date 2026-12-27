@@ -33,10 +33,13 @@ nonisolated enum PasswordsPlan {
     static func sites(fromField text: String) -> [String] {
         let parts = text.split(whereSeparator: { $0 == "\n" || $0 == "," }).map { $0.trimmingCharacters(in: .whitespaces) }
         return WebLoginKey.cleanedSites(parts.filter { !$0.isEmpty }.map { part in
-            if part.contains("://") { return part }
+            if WebAddress.hasScheme(part) { return part }
+            // `admin:12#34@10.0.0.1:8443`: the site alone, the login is no part of it.
+            if let at = part[..<WebAddress.authorityEnd(part[...])].lastIndex(of: "@") { return "https://" + part[part.index(after: at)...] }
             // A bare IPv6 address (two or more colons, no brackets) needs them in a URL.
-            let bare = part.filter { $0 == ":" }.count >= 2 && !part.hasPrefix("[")
-            return "https://" + (bare ? "[\(part)]" : part)
+            let head = part.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+            let bare = head.filter { $0 == ":" }.count >= 2 && ConnectParser.looksLikeIPv6(String(head))
+            return "https://" + (bare ? "[\(head)]" + part[head.endIndex...] : part)
         })
     }
 
@@ -44,6 +47,26 @@ nonisolated enum PasswordsPlan {
     static func field(for sites: [String]?) -> String {
         (sites ?? []).map(display).joined(separator: "\n")
     }
+
+    /// Whether the add / edit form can be saved (`editing` nil = a new login,
+    /// else the credential as it is saved). A new one needs a user and a
+    /// password or a key. An edit needs a user, unless the saved one has none:
+    /// a VNC server asks for a password alone.
+    static func canSave(user: String, editing saved: Credential?, hasSecret: Bool) -> Bool {
+        guard let saved else { return !user.isEmpty && hasSecret }
+        return !user.isEmpty || saved.username.isEmpty
+    }
+
+    /// The name the form stores: as typed; an empty field means the user, and
+    /// for a credential saved without a user the name it has.
+    static func name(typed: String, user: String, editing saved: Credential?) -> String {
+        if !typed.isEmpty { return typed }
+        if let saved, saved.username.isEmpty { return saved.name }
+        return user
+    }
+
+    /// The name of a login saved from a host's form: `user@host`, or the host alone.
+    static func name(user: String, host: String) -> String { user.isEmpty ? host : "\(user)@\(host)" }
 
     /// One Touch ID / login password answer opens the passwords for this long.
     static let unlockSeconds: TimeInterval = 300

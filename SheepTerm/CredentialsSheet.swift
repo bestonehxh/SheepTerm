@@ -241,8 +241,7 @@ struct CredentialEditSheet: View {
 
     private var isNew: Bool { edit.credential == nil }
     private var trimmedUser: String { username.trimmingCharacters(in: .whitespacesAndNewlines) }
-    /// A new login needs a user and a password or a key; an edit only a user.
-    private var canSave: Bool { !trimmedUser.isEmpty && (!isNew || !password.isEmpty || pendingKey != nil) }
+    private var canSave: Bool { PasswordsPlan.canSave(user: trimmedUser, editing: edit.credential, hasSecret: !password.isEmpty || pendingKey != nil) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -463,10 +462,10 @@ struct CredentialEditSheet: View {
                 return
             }
         }
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let storedName = PasswordsPlan.name(typed: name.trimmingCharacters(in: .whitespacesAndNewlines), user: trimmedUser, editing: edit.credential)
         let websites = PasswordsPlan.sites(fromField: sites)
         if var credential = edit.credential {
-            credential.name = trimmedName.isEmpty ? trimmedUser : trimmedName
+            credential.name = storedName
             credential.username = trimmedUser
             credential.websites = websites
             if case .some(.some(let new)) = key.change { credential.publicKey = new.line }
@@ -497,8 +496,7 @@ struct CredentialEditSheet: View {
                 AppModel.shared.forgetCachedPasswords(forCredential: credential.id)
             }
         } else {
-            var added = credentialStore.add(name: trimmedName.isEmpty ? trimmedUser : trimmedName,
-                                            username: trimmedUser, password: password, websites: websites)
+            var added = credentialStore.add(name: storedName, username: trimmedUser, password: password, websites: websites)
             if key.change != nil {
                 let applied = applyKey(key.change, to: added.id, current: nil)
                 if applied.ok {

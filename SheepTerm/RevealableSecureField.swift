@@ -60,11 +60,7 @@ struct RevealableSecureField: View {
                 // quotes alone would silently change what gets sent).
                 .autocorrectionDisabled(true)
                 .noAutoFill()
-                .onChange(of: focusedField) {
-                    if focusedField != nil {
-                        AuthPrompt.forceASCIIKeyboard()
-                    }
-                }
+                .englishKeyboard(while: focusedField != nil)
                 // ALWAYS English while the caret is here, not just on arrival:
                 // switching to Thai mid-password (⌃Space, the revealed form is
                 // a plain TextField with no secure-input lock) is switched
@@ -73,6 +69,9 @@ struct RevealableSecureField: View {
                     if holdsKeyboard { AuthPrompt.keepASCIIKeyboard() }
                 }
                 .onChange(of: text) {
+                    // The line end of a copied line is no part of a password, and shows as one dot too many.
+                    let line = text.trimmingCharacters(in: .newlines)
+                    if line != text { text = line }
                     if holdsKeyboard { AuthPrompt.keepASCIIKeyboard() }
                 }
                 Button {

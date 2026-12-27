@@ -107,7 +107,8 @@ nonisolated enum HostListImporters {
 
     /// `<key name="Sessions">` and below: a key with a Hostname string is a
     /// session; the keys around it are its folders (the group path).
-    /// "Protocol Name" SSH2 / SSH1 / Telnet / Serial.
+    /// "Protocol Name" SSH2 / SSH1 / Telnet / Serial / RDP. An RDP session
+    /// keeps its port in "Port" and carries an unused "[SSH2] Port" of 22.
     static func secureCRT(_ text: String) -> [HostListCodec.Entry] {
         guard let data = text.data(using: .utf8) else { return [] }
         let reader = SecureCRTReader()
@@ -151,14 +152,16 @@ nonisolated enum HostListImporters {
                 case "ssh2", "ssh1", "ssh": type = "ssh"
                 case "telnet": type = "telnet"
                 case "serial": type = "serial"
+                case "rdp": type = "rdp"
                 default: return
                 }
                 let address = type == "serial" ? (values["com port"] ?? "") : (values["hostname"] ?? "")
                 guard !address.isEmpty else { return }
                 var entry = HostListCodec.Entry(name: frame.name, address: address, type: type)
-                let portKey = type == "telnet" ? "port" : "[ssh2] port"
+                let portKey = type == "telnet" || type == "rdp" ? "port" : "[ssh2] port"
                 if let port = (values[portKey] ?? values["port"]).flatMap({ Int($0) }), (1...65535).contains(port) { entry.port = port }
                 else if type == "telnet" { entry.port = 23 }
+                else if type == "rdp" { entry.port = 3389 }
                 entry.user = values["username"] ?? ""
                 entry.group = stack[(sessions + 1)...].map(\.name).joined(separator: "/")
                 entries.append(entry)
@@ -171,8 +174,10 @@ nonisolated enum HostListImporters {
 
     /// `[Bookmarks]` / `[Bookmarks_N]` sections; `SubRep=` is the folder
     /// path (backslashes); each other `name=` line is a session whose value
-    /// is `#<icon>#<type>%host%port%user%…`. Type 0 SSH, 1 Telnet, 8 Serial
-    /// (its "host" is the COM port); the rest are skipped.
+    /// is `#<icon>#<type>%host%port%user%…`. Type 0 SSH, 1 Telnet, 4 RDP,
+    /// 5 VNC (no user: the 4th field is a display option), 8 Serial (its
+    /// "host" is the COM port); the rest are skipped. The user "<default>"
+    /// is MobaXterm's own setting, not a name.
     static func mobaXterm(_ text: String) -> [HostListCodec.Entry] {
         var out: [HostListCodec.Entry] = []
         var folder = ""
@@ -196,6 +201,8 @@ nonisolated enum HostListImporters {
             switch kind {
             case 0: type = "ssh"
             case 1: type = "telnet"
+            case 4: type = "rdp"
+            case 5: type = "vnc"
             case 8: type = "serial"
             default: continue
             }
@@ -203,8 +210,11 @@ nonisolated enum HostListImporters {
             guard !address.isEmpty else { continue }
             var entry = HostListCodec.Entry(name: key, address: address, type: type, group: folder)
             if type != "serial", parts.count > 2, let port = Int(parts[2]), (1...65535).contains(port) { entry.port = port }
-            else if type == "telnet" { entry.port = 23 }
-            if type == "ssh", parts.count > 3 { entry.user = parts[3].trimmingCharacters(in: .whitespaces) }
+            else if let kind = HostType(rawValue: type)?.kind, type != "serial" { entry.port = kind.defaultPort }
+            if type == "ssh" || type == "rdp", parts.count > 3 {
+                let user = parts[3].trimmingCharacters(in: .whitespaces)
+                if user != "<default>" { entry.user = user }
+            }
             out.append(entry)
         }
         return out

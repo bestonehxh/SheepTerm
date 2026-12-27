@@ -55,6 +55,30 @@ final class ForwardingTests: XCTestCase {
         XCTAssertEqual(windowAdjusts(helper.sent(t)), [])
     }
 
+    /// 6.2 (15): extended data of a type nobody defined makes no event, so
+    /// its bytes must give the window back by themselves.
+    func testUndeliveredExtendedDataGivesTheWindowBack() throws {
+        let (c, t) = helper.connection()
+        let id = try c.openDirectTCPIP(host: "x", port: 1, manualWindow: true)
+        try c.handle(helper.confirmation(local: id, remote: 9))
+        _ = helper.sent(t); _ = c.takeEvents()
+        let half = Int(SSHConnection.windowSize / 2)
+        func extended(_ type: UInt32) -> [UInt8] {
+            var w = SSHWriter()
+            w.writeByte(95); w.writeUInt32(id); w.writeUInt32(type)
+            w.writeString([UInt8](repeating: 7, count: half))
+            return w.bytes
+        }
+        try c.handle(extended(2))
+        XCTAssertEqual(windowAdjusts(helper.sent(t)), [UInt32(half)], "dropped = consumed")
+        XCTAssertEqual(c.takeEvents().count, 0)
+        // stderr is delivered, so it waits for its owner like the stream.
+        try c.handle(extended(1))
+        XCTAssertEqual(windowAdjusts(helper.sent(t)), [])
+        try c.consumed(id, half)
+        XCTAssertEqual(windowAdjusts(helper.sent(t)), [UInt32(half)])
+    }
+
     func testSessionChannelCanUseTheManualWindow() throws {
         let (c, t) = helper.connection()
         let id = try c.openSession(manualWindow: true)

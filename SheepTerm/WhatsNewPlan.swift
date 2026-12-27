@@ -24,9 +24,12 @@ nonisolated enum WhatsNewPlan {
 
     /// Newest first: Help ▸ What's New… opens on the latest; an upgrade sees
     /// the same order, filtered. The view's pages carry these ids.
-    /// Public Mac builds: 6.0 (18), 6.1 (11)–(13), 6.1 (57); 6.2 (1) is the
-    /// next one (the owner, 2026-11-18; 6.1 (58)–(64) never shipped).
+    /// Public Mac builds: 6.0 (18), 6.1 (11)–(13), 6.1 (57), 6.2 (1)–(14) (6.1 (58)–(64) never
+    /// shipped). A new page is tagged with the build it is written in: after the last public one, not after the one that ships.
     static let pages: [Item] = [
+        Item(id: "desktop", release: "6.2.30"),       // 6.2 (15)–(29)
+        Item(id: "snippets", release: "6.2.30"),      // the screens of ARCHITECTURE §38
+        Item(id: "addhosts", release: "6.2.30"),
         Item(id: "banner", release: "6.2.1"),        // 6.1 (58)–(59)
         Item(id: "steadier", release: "6.2.1"),      // 6.1 (60)–(63)
         Item(id: "home", release: "6.1.11"),         // 6.0 (22)–(40)

@@ -32,7 +32,9 @@ then enter translations in this same catalog. With a text editor, add a locale
 under `localizations` for each translated entry and register that locale in the
 project's `knownRegions`, and add it to `AppLanguage` (its own name in
 `nativeName`) so it appears in Settings. `./Tests/run.sh tests` fails until every
-key is translated in every listed language with the English format specifiers. Preserve source keys, placeholders and plural forms.
+key is translated in every listed language with the English format specifiers, and until
+every literal the app's sources show (`Text("…")`, `String(localized:)`, `.help("…")` …) is a
+key here. Preserve source keys, placeholders and plural forms.
 Untranslated text falls back to English. Keep protocol names, device commands,
 user host names and terminal output unchanged.
 

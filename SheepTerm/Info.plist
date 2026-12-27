@@ -72,6 +72,16 @@
 	<array>
 		<dict>
 			<key>UTTypeIdentifier</key>
+			<string>com.bestchaan.sheepterm.add-hosts-row</string>
+			<key>UTTypeDescription</key>
+			<string>Add Hosts Row</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
 			<string>com.bestchaan.sheepterm.group</string>
 			<key>UTTypeDescription</key>
 			<string>SheepTerm Group</string>

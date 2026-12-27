@@ -98,6 +98,9 @@ final class SSHTerminalController: NSObject {
     }
 
     private let worker = SSHWorker()
+    #if DEBUG
+    var bytesWaitingForShell: Int { worker.pendingWriteBytes }
+    #endif
 
     /// A Files tab's way onto this tab's connection (nil unless it is up).
     func openChannelBridge() -> SSHChannelBridge? { worker.openChannelBridge() }
@@ -195,6 +198,7 @@ final class SSHTerminalController: NSObject {
     private(set) var refusedJump: JumpHop?
     /// The hop whose START password (a saved or cached one) was just refused.
     private(set) var configuredRefusedJump: JumpHop?
+    var refusedPasswords = RefusedPasswords()
     /// The hops' endpoints this session was opened over, first hop first:
     /// what its typed passwords are filed under (`SessionPasswordKey`).
     var passwordRoute: [String] = []
@@ -403,6 +407,7 @@ final class SSHTerminalController: NSObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.didAuthenticateWithPassword = true
+                self.refusedPasswords.worked(password)
                 self.host.username = user
                 AppModel.shared.rememberSessionPassword(password, forUser: user, host: self.host, route: self.passwordRoute)
             }
@@ -413,6 +418,7 @@ final class SSHTerminalController: NSObject {
                 // The bastion's login goes under the bastion's own key (the
                 // hop that took it, of several) — and nowhere near this
                 // tab's host, username or recents.
+                self.refusedPasswords.worked(password, hop: SessionPasswordKey.endpoint(hop.host, hop.port))
                 AppModel.shared.rememberJumpPassword(password, forUser: user, address: hop.host, port: hop.port,
                                                       route: self.passwordRoute)
             }
@@ -423,9 +429,18 @@ final class SSHTerminalController: NSObject {
         // Reconnect rebuilds the session from `host`, so a username typed at
         // the prompt has to land there whatever auth method follows.
         worker.onUsernameResolved = { [weak self] user in
-            DispatchQueue.main.async { self?.host.username = user }
+            DispatchQueue.main.async {
+                self?.host.username = user
+                self?.typedUser = true
+            }
         }
+        worker.onLoggedIn = { [weak self] in DispatchQueue.main.async { self?.typedUser = false } }
     }
+
+    /// The user name came from the card. Until it has logged in it may be a slip: Try Again and Reconnect ask for it again.
+    private var typedUser = false
+    /// The host for another session, or for the next launch: without a name that never logged in.
+    var hostToKeep: Host { var h = host; if typedUser { h.username = "" }; return h }
 
     // MARK: - connection prompts (4.2 (9))
 
@@ -468,6 +483,7 @@ final class SSHTerminalController: NSObject {
                     bridge.answer(nil); return
                 }
                 self.cancelPendingProgress()
+                self.worker.dropPendingInput()
                 self.terminalHost.presentPrompt(prompt, header: self.cardHeader,
                                                 onCancelAfterAnswer: { [weak self] in self?.cancelConnecting() }) { [weak self] reply in
                     guard case .text(let value) = reply else { bridge.answer(nil); return }
@@ -525,6 +541,7 @@ final class SSHTerminalController: NSObject {
                     bridge.answer(nil); return
                 }
                 self.cancelPendingProgress()
+                self.worker.dropPendingInput()
                 self.terminalHost.presentPrompt(prompt, header: self.cardHeader) { [weak self] reply in
                     switch reply {
                     case .trust: bridge.answer(.trust)
@@ -554,9 +571,7 @@ final class SSHTerminalController: NSObject {
         let name = host.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = SSHWorker.printable(name.isEmpty ? address : name)
         let endpoint = address.contains(":") ? "[\(address)]:\(host.port)" : "\(address):\(host.port)"
-        return ConnectionCardHeader(title: title, subtitle: "SSH " + SSHWorker.printable(endpoint),
-                                    windowTitle: name.isEmpty || name == address
-                                        ? SSHWorker.printable(endpoint) : "\(title) — \(SSHWorker.printable(endpoint))")
+        return ConnectionCardHeader(title: title, subtitle: "SSH " + SSHWorker.printable(endpoint))
     }
 
     /// The spinner page waiting to be shown after an answer (see below).
@@ -604,6 +619,8 @@ final class SSHTerminalController: NSObject {
         pendingProgress?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, !self.stopped else { return }
+            // The first half of a word, whose rest the card refuses. Not what was sent whole before: a line, a snippet.
+            if self.terminalHost.forgetHalfTyped() { self.worker.dropPendingInput() }
             self.terminalHost.beginConnectionCard(self.cardHeader)
             self.terminalHost.showConnectionProgress(String(localized: "Connecting…"), stage: .connect) { [weak self] in self?.cancelConnecting() }
         }
@@ -899,7 +916,7 @@ final class SSHTerminalController: NSObject {
         worker.stop()
         // A question still up is answered "no" — the worker, blocked on it,
         // is free at once (its own poll would free it within 0.1 s anyway) —
-        // and the card goes with the tab (and its panel, if it had one).
+        // and the card goes with the tab.
         cancelPendingProgress()
         terminalHost.closeConnectionCard()
         // Nothing will drain these once the tab is gone, so stop gating: a
@@ -1014,6 +1031,7 @@ extension SSHTerminalController: TerminalViewDelegate {
         lastWriteAccepted = worker.write(bytes)
         terminalHost.noteOutgoing(bytes)
     }
+
 
     /// Only a real keystroke cancels a running Safe Paste — a DA/DSR reply
     /// or a mouse report also travels through `send` and used to abort it.

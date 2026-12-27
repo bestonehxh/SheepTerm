@@ -318,6 +318,8 @@ struct ToolBarButtons: View {
     @AppStorage(ToolButtonPlace.rackFillKey) private var rackFillPlace = ToolButtonPlace.off
 
     var body: some View {
+        // No button = no view: an empty stack still took the row's spacing.
+        if stopwatchPlace == place || rackFillPlace == place {
         HStack(spacing: 4) {
             if stopwatchPlace == place {
                 Button {
@@ -338,6 +340,7 @@ struct ToolBarButtons: View {
                 .help("Rack Fill")
                 .accessibilityLabel("Rack Fill")
             }
+        }
         }
     }
 }

@@ -50,8 +50,13 @@ struct SyncSettingsSection: View {
                 }
             case .checkingVault:
                 HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("Checking \(engine.account ?? "your Google Drive")…")
+                    // Not while it says what is wrong: it may stay like this for good (Drive was not allowed at the sign-in).
+                    if engine.lastError == nil {
+                        ProgressView().controlSize(.small)
+                        Text("Checking \(engine.account ?? "your Google Drive")…")
+                    }
+                    Spacer()
+                    Button("Sign Out") { Task { await engine.signOut() } }
                 }
             case .needsNewPassphrase:
                 accountRow

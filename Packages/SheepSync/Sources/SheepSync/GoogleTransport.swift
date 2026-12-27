@@ -11,7 +11,11 @@ public protocol GoogleAccountProtocol: AnyObject, Sendable {
     func profile() async -> GoogleOAuth.Profile?
     /// Sign-out: tell Google to forget this grant (best effort).
     func revoke() async
+    /// A current ID token (who is signed in, signed by Google), or nil.
+    func idToken() async -> String?
 }
+
+public extension GoogleAccountProtocol { func idToken() async -> String? { nil } }
 
 /// Everything that talks HTTP to Google, as two closures, so a platform without URLSession (Windows) can bring its own. The default on Apple
 /// is `GoogleTransport.urlSession` (GoogleDrive.swift) - exactly the code that used to be inline in the engine.

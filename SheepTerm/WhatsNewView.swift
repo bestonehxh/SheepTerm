@@ -32,6 +32,15 @@ struct WhatsNewView: View {
     /// Keyed by `WhatsNewPlan.pages`' ids, which carry the order and the
     /// release each arrived in.
     private static let features: [Feature] = [
+        Feature(id: "desktop", image: "WhatsNew-remote-desktop", title: "Remote Desktop",
+                body: "Open a Windows desktop (RDP) or a VNC screen in a tab, beside your SSH sessions. It fits its pane, ⌘C and ⌘V work between the two computers, and files can be pasted into Windows.",
+                tryIt: "Try it: Hosts ▸ Add Host…, then RDP or VNC in front of the name"),
+        Feature(id: "snippets", image: "WhatsNew-broadcast", title: "Broadcast and snippets",
+                body: "Type the commands in a small terminal and tick the tabs they go to. Your snippets are a list with the text beside it, and ⇧⌘S finds one and sends it to the tab you are in.",
+                tryIt: "Try it: Snippets ▸ Broadcast to Tabs…"),
+        Feature(id: "addhosts", image: "WhatsNew-addhosts", title: "Add Hosts",
+                body: "Type hosts in the table or paste a list, and see beside it where each one will go before you add them.",
+                tryIt: "Try it: Hosts ▸ Add Hosts…"),
         // 6.2 (1): what 6.1 (58)–(64) brought (the first public build after 6.1 (57)).
         Feature(id: "banner", image: "WhatsNew-login-banner", title: "Login banners",
                 body: "A device's login banner now prints in the terminal, as OpenSSH shows it.",
@@ -45,7 +54,7 @@ struct WhatsNewView: View {
                 body: "Your recents, groups and hosts by type on one board — 1, 2 or 3 columns, add a host or a group right there.",
                 tryIt: "Try it: the house at the start of the tab bar · ⇧⌘0"),
         Feature(id: "workspaces", image: "WhatsNew-workspaces", title: "Workspaces",
-                body: "Split your hosts into sets of work — a customer, the lab, General for the rest — and switch with the chip at the head of the sidebar's search field.",
+                body: "Split your hosts into sets of work — a customer, the lab, General for the rest — and click the workspace's name above the sidebar's search field to switch.",
                 tryIt: "Try it: right-click a group ▸ Move to Workspace"),
         Feature(id: "badges", image: "WhatsNew-addhost", title: "Hosts that say what they are",
                 body: "A badge in front of the name — SSH, Server, Docker, Cloud, Jump — and how it logs in: password, key, ssh-agent or automatic.",

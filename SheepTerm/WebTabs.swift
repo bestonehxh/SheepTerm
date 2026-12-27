@@ -50,6 +50,64 @@ public nonisolated enum WebAddress {
         return lower.hasPrefix("http://") || lower.hasPrefix("https://")
     }
 
+    /// Whether `text` starts with a scheme (`https://…`, `ftp://…`). A "://"
+    /// further on is part of the address: `10.0.0.1/login?next=https://nas/`.
+    public static func hasScheme(_ text: String) -> Bool {
+        text.range(of: #"^\s*[A-Za-z][A-Za-z0-9+.-]*://"#, options: .regularExpression) != nil
+    }
+
+    /// Where the login, host and port at the start of `text` end: the first
+    /// "/", "?" or "#", unless that is inside a password, which people paste
+    /// unescaped (`admin:pa#ss@sw`, `jane@corp.com:P@ss/1@sw`). Then the last
+    /// "@" ends the login. What is no password: `sw:5901?name=…` (a query) and
+    /// anything after an IP address. `web`: a page's path may have an "@" in
+    /// it too (`fw.lab:8443/a@b`). `path`: so may a file or ssh link's
+    /// (`sftp://bob@nas:2222/home/jane@corp.com`); an rdp or vnc link has none.
+    /// `folders`: a file link, which has one more often than not.
+    public static func authorityEnd(_ text: Substring, web: Bool = true, path files: Bool = false, folders: Bool = false) -> String.Index {
+        func cut(_ part: Substring) -> String.Index { part.firstIndex { $0 == "/" || $0 == "?" || $0 == "#" } ?? part.endIndex }
+        func has(_ part: Substring, _ pattern: String) -> Bool { part.range(of: pattern, options: .regularExpression) != nil }
+        // A link's query comes right after its host: `@sw:3389/?user=jane@corp.com`, `kvm::5901?name=…`.
+        if !web, let mark = queryStart(text) { return authorityEnd(text[..<mark], web: false, path: files, folders: folders) }
+        // A file or ssh link's login ends at the last "@" before its path: `bob:Pa#ss@nas/a@b`.
+        let start = files && !web ? text.prefix { $0 != "/" }.lastIndex(of: "@") ?? text.startIndex : text.startIndex
+        let end = cut(text[start...]), head = text[..<end], tail = text[end...]
+        guard let at = text.lastIndex(of: "@"), at > end else { return end }
+        let login = head.lastIndex(of: "@"), host = login.map { head[head.index(after: $0)...] } ?? head
+        let last = cut(text[at...])
+        // `sw`, `sw:22`, `[::1]:22`, a bare IPv6 address; else a password has begun.
+        let name = host.prefix { $0 != ":" }
+        let whole = has(host, #"^([^:\[\]]+|\[[^\]]*\])(:[0-9]+)?$"#) || host.filter { $0 == ":" }.count > 1 && host.allSatisfy { $0 == ":" || $0.isHexDigit }
+        guard whole else { return last }
+        let path = tail.first == "/" && (web || files), dotted = name.contains(".") || name.lowercased() == "localhost"
+        if host.hasPrefix("[") || has(name, #"^[0-9]+(\.[0-9]+){3}$"#) || has(tail, #"^/?\?[A-Za-z][A-Za-z0-9_.-]*="#) { return end }
+        // `/34@10.0.0.1`: a piece of a password right before the address. A
+        // path is `/=root@10.0.0.1` (Cockpit) or has more pieces.
+        let piece = has(tail, #"^/[^/@=][^/@]*@([0-9]+(\.[0-9]+){3}|\[[^\]]*\])(:[0-9]+)?/?$"#), deep = has(tail, #"^/[^/@]+/"#)
+        // `bob#root@sw`: no such link has a "#" after its host.
+        if !web, tail.first == "#" { return last }
+        if let login {
+            // `bob@sw/a@b`; `bob:P@ss.w0rd#1@sw`, but `bob:pw@nas.lab/a@b`.
+            // `jane@corp.com:12#34@sw` too: with a port, only a page goes on.
+            let password = head[..<login].contains(":"), port = name.endIndex != host.endIndex
+            // `sftp://bob:pw@nas/a@b.png`, but `bob:P@ss/1@10.0.0.1/tmp` and `bob:P@ss/1@nas.lab:2222/tmp`.
+            let address = folders && has(tail, #"^/[^/@]*@(([0-9]+(\.[0-9]+){3}|\[[^\]]*\])([:/]|$)|[^/:@]+:[0-9]+(/|$))"#)
+            if !password && !port || path && (dotted || port || deep || folders && !address) && (web || !piece) { return end }
+            // `bob:P@ss/1@nas.lab:2222/home/jane@corp.com`: that address, not the path's "@".
+            return address && password ? tail.firstIndex(of: "@").map { cut(text[$0...]) } ?? last : last
+        }
+        guard name.endIndex != host.endIndex else { return end }
+        // `nas:5001/a@b.com`, `core:9090/ssh/bob@10.0.0.1`: pages. No page looks like `admin:12/34@10.0.0.1`.
+        return path && (dotted || !piece) ? end : last
+    }
+
+    /// The "?" of a query (`?name=`) right after a host or its port, in what
+    /// is no web address: `kvm:5901?VncPassword=…`.
+    public static func queryStart(_ text: Substring) -> String.Index? {
+        text.range(of: #"(^|@)([^@:/?#\[\]]+|\[[^\]@]*\])(::?[0-9]+)?/?\?[A-Za-z][A-Za-z0-9_.-]*="#, options: .regularExpression)
+            .flatMap { text[$0].firstIndex(of: "?") }
+    }
+
     /// The URL to store for what the user typed: no scheme → `https://`;
     /// only http/https; a host is required; an explicit port must be 1–65535.
     /// The scheme and host are lower-cased; path, query and fragment are kept.
@@ -67,14 +125,17 @@ public nonisolated enum WebAddress {
         guard !trimmed.isEmpty else { return .failure(.empty) }
         guard !trimmed.contains(where: { $0.isWhitespace }) else { return .failure(.whitespace) }
         var candidate = trimmed
-        if let range = trimmed.range(of: "://") {
+        if hasScheme(trimmed), let range = trimmed.range(of: "://") {
             let scheme = trimmed[..<range.lowerBound].lowercased()
             guard schemes.contains(scheme) else { return .failure(.scheme) }
+            // `https://admin:12#34@sw`: a URL ends at the "#", with half the password in it.
+            let rest = trimmed[range.upperBound...]
+            if rest[..<authorityEnd(rest)].contains(where: { $0 == "/" || $0 == "?" || $0 == "#" }) { return .failure(.passwordInURL) }
         } else {
             // `javascript:…`, `file:/…`, `data:…` — a scheme without "//":
-            // a colon before the first "/" whose tail is not a port number.
+            // a colon before the path or query whose tail is not a port number.
             // (`host:8080` and a bracketed IPv6 literal are not schemes.)
-            let head = trimmed.prefix { $0 != "/" }
+            let head = trimmed[..<authorityEnd(trimmed[...])]
             if !head.hasPrefix("["), let colon = head.firstIndex(of: ":") {
                 let tail = head[head.index(after: colon)...]
                 // A bare IPv6 literal needs its brackets: `https://[fe80::1]`.
@@ -218,9 +279,22 @@ public nonisolated enum WebAddress {
             case .failure(let problem): return .invalid(problem)
             }
         }
-        guard !trimmed.contains(where: { $0.isWhitespace }), looksLikeHost(trimmed),
-              case .success(let url) = normalize(trimmed) else { return .search(searchURL(for: trimmed)) }
-        return .url(url)
+        // A link with an "@" may hold a login, one with a space in it too; so may a query (`vnc://kvm?VncPassword=…`).
+        if hasScheme(trimmed), trimmed.contains(where: { $0 == "@" || $0 == "?" }) { return .invalid(.invalid) }
+        guard !trimmed.contains(where: { $0.isWhitespace }) else { return .search(searchURL(for: trimmed)) }
+        // A bare IPv6 address (`fe80::1/login`; not a time, a MAC address or a WWN).
+        let groups = authority.split(separator: ":", omittingEmptySubsequences: false)
+        // `fe80::1%en0`: the zone goes with it.
+        let zone = authority.range(of: "%[A-Za-z0-9._-]+$", options: .regularExpression)?.lowerBound ?? authority.endIndex
+        let bare = authority[..<zone].allSatisfy { $0 == ":" || ($0.isASCII && $0.isHexDigit) } && (authority.contains("::") && groups.count > 2 || groups.count == 8 && groups.contains { $0.count != 2 })
+        let address = bare ? "[\(authority)]" + trimmed[authority.endIndex...] : trimmed
+        if looksLikeHost(address), case .success(let url) = normalize(address) { return .url(url) }
+        // `https:/10.0.0.1/?token=…`, `//10.0.0.1`: a slash too few, no search.
+        if let odd = trimmed.range(of: #"^([Hh][Tt][Tt][Pp][Ss]?:/*|//+)"#, options: .regularExpression),
+           looksLikeHost(String(trimmed[odd.upperBound...])) { return .invalid(.invalid) }
+        // `admin:pa/ss@sw`: a login is never a query.
+        if let at = trimmed.lastIndex(of: "@"), trimmed[..<at].contains(":") { return .invalid(.invalid) }
+        return .search(searchURL(for: trimmed))
     }
 
     /// A search-results page (`searchURL`): never written to Recent — its

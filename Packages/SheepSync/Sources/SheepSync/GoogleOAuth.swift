@@ -60,7 +60,8 @@ public enum GoogleOAuth {
     /// The narrowest Drive scope there is: a hidden folder only this Google
     /// client can see — not the user's files. Plus the address and the
     /// profile picture, to show who is signed in.
-    public static let scopes = ["https://www.googleapis.com/auth/drive.appdata", "openid", "email", "profile"]
+    static let driveScope = "https://www.googleapis.com/auth/drive.appdata"
+    public static let scopes = [driveScope, "openid", "email", "profile"]
 
     /// Share links (ShareService). Never asked for at sign-in: `driveFile` the first time the user shares (files the app creates in the
     /// user's own Drive). Importing a link needs no Drive scope at all.
@@ -173,6 +174,8 @@ public enum GoogleOAuth {
         public var picture: URL?
         /// The `scope` field of the answer: everything the refresh token now covers. nil when Google did not say.
         public var scopes: [String]? = nil
+        /// The signed ID token itself.
+        public var idToken: String? = nil
     }
 
     public enum OAuthError: Error, Equatable, Sendable, LocalizedError {
@@ -215,7 +218,8 @@ public enum GoogleOAuth {
                              email: claims["email"] as? String,
                              picture: (claims["picture"] as? String).flatMap(URL.init(string:))
                                 .flatMap { $0.scheme == "https" ? $0 : nil },
-                             scopes: (object["scope"] as? String).map { $0.split(separator: " ").map(String.init) })
+                             scopes: (object["scope"] as? String).map { $0.split(separator: " ").map(String.init) },
+                             idToken: object["id_token"] as? String)
     }
 
     /// The `email` claim of an ID token. Display only — the token came

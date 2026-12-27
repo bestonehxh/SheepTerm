@@ -26,10 +26,7 @@ struct FileTransferSheet: View {
     }
 
     /// The focused tab's device when it is an SSH session.
-    private var tabHost: Host? {
-        guard let tab = model.selectedTab, case .ssh(let controller) = tab.content else { return nil }
-        return controller.host
-    }
+    private var tabHost: Host? { model.selectedSSHHost }
 
     private var target: Host? {
         FilesPlan.transferURL(proto: proto, address: address, port: port, username: username).flatMap(ConnectParser.parseFilesURL)

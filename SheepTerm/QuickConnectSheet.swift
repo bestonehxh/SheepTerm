@@ -113,6 +113,8 @@ struct QuickConnectSheet: View {
             Text(addOnly ? String(localized: "Add Host")
                  : kind == .ssh ? String(localized: "New SSH Tab")
                  : kind == .telnet ? String(localized: "New Telnet Tab")
+                 : kind == .rdp ? String(localized: "New RDP Tab")
+                 : kind == .vnc ? String(localized: "New VNC Tab")
                  : String(localized: "New Serial Tab"))
                 .font(.headline)
             // The type tabs under the title (6.1 (10)). One hop only (Fable
@@ -120,14 +122,6 @@ struct QuickConnectSheet: View {
             if let kindSwitch { HostKindTabs(kind: kindSwitch, jump: hasOwnJump && !isJumpServer ? nil : jumpSwitch) }
 
             Form {
-                if isTCP || addOnly {
-                    // Name first, the host's badge in front of it (6.0 (28)).
-                    HStack(spacing: 8) {
-                        if kindSwitch != nil { HostKindSwitch(kind: kind, jump: isJumpServer) }
-                        TextField("Name", text: $name, prompt: Text("optional"))
-                    }
-                    .formRow("Name")
-                }
                 if isTCP {
                     TextField("Host / IP", text: $address, prompt: Text("10.10.1.1"))
                         .formRow("Host / IP")
@@ -136,7 +130,18 @@ struct QuickConnectSheet: View {
                             .font(.system(size: 10))
                             .foregroundStyle(Theme.destructive)
                     }
-                    TextField("Port", text: $port, prompt: Text(kind == .telnet ? "23" : "22"))
+                }
+                if isTCP || addOnly {
+                    // The address first, so a hurried connection is type + Return
+                    // (6.2 (15), the owner; was Name first). The badge stays with the name.
+                    HStack(spacing: 8) {
+                        if kindSwitch != nil { HostKindSwitch(kind: kind, jump: isJumpServer) }
+                        TextField("Name", text: $name, prompt: Text("optional"))
+                    }
+                    .formRow("Name")
+                }
+                if isTCP {
+                    TextField("Port", text: $port, prompt: Text(verbatim: String(kind.defaultPort)))
                         .formRow("Port")
                         .onChange(of: port) {
                             if settingDefaultPort { settingDefaultPort = false } else { portEdited = true }
@@ -147,20 +152,20 @@ struct QuickConnectSheet: View {
                             .foregroundStyle(Theme.destructive)
                     }
                 }
-                if kind == .ssh {
-                    AuthMethodRow(method: $authMethod)
+                if hasLogin {
+                    if kind == .ssh { AuthMethodRow(method: $authMethod)
                         .onChange(of: authMethod) { _, method in
                             // A credential the new method cannot use is dropped.
                             if method == .agent { credentialSelection = nil }
                             if method == .key, let id = credentialSelection,
                                model.credentialStore.credential(for: id)?.publicKey == nil { credentialSelection = nil }
                             if method == .key, credentialSelection == nil { credentialSelection = keyCredentials.first?.id }
-                        }
+                        } }
                     if authMethod != .agent {
                         FormPopup(selection: $credentialSelection,
                                   items: (authMethod == .key ? [] : [.option(String(localized: "Enter manually"), nil)])
                                       + AuthMethodRow.credentials(model.credentialStore.credentials, for: authMethod).map {
-                                      .option("\($0.name) (\($0.username))", $0.id)
+                                      .option($0.menuLabel, $0.id)
                                   })
                         .formRow("Credential")
                         if authMethod == .key, keyCredentials.isEmpty {
@@ -171,7 +176,7 @@ struct QuickConnectSheet: View {
                     }
 
                     if credentialSelection == nil, authMethod != .key {
-                        TextField("Username", text: $username, prompt: Text("admin"))
+                        TextField("Username", text: $username, prompt: Text(verbatim: kind == .vnc ? "" : "admin"))
                             .formRow("Username")
                         if authMethod != .agent {
                             RevealableSecureField(title: "Password", text: $password)
@@ -184,7 +189,7 @@ struct QuickConnectSheet: View {
 
                     if isJumpServer {
                         ReachesRow(reaches: $reaches, groups: model.store.groups, addBehind: $addBehind)
-                    } else if familiesOn {
+                    } else if kind == .ssh, familiesOn {
                         FormPopup(selection: $vendor, items: Vendor.allCases.map { .option($0.localizedLabel, $0) })
                             .formRow("Device family")
                     }
@@ -250,7 +255,7 @@ struct QuickConnectSheet: View {
                         }
                     }
                 }
-                noLogToggle
+                if !kind.isRemoteDesktop { noLogToggle }
                 if kind == .ssh {
                     // Only when the family HAS a pager-off command (5.0 (59),
                     // the user: a greyed row under Auto only added clutter).
@@ -332,6 +337,16 @@ struct QuickConnectSheet: View {
                 showAdvanced = true
             }
             if let initialGroup, groupNames.contains(initialGroup) { groupSelection = initialGroup }
+            if kind.isRemoteDesktop, let prefill, prefill.kind == kind, !prefilled {
+                prefilled = true
+                name = prefill.name
+                address = prefill.address
+                port = String(prefill.port)
+                portEdited = true
+                username = prefill.username
+                credentialSelection = HostFormPlan.liveSelection(prefill.credentialID, in: model.credentialStore.credentials)
+                environment = prefill.environment
+            }
             if kind == .telnet, let prefill, prefill.kind == .telnet, !prefilled {
                 // Recent → Save as Host… on a telnet recent.
                 prefilled = true
@@ -341,6 +356,7 @@ struct QuickConnectSheet: View {
                 portEdited = true
                 noLog = prefill.skipsLog
                 vendor = prefill.highlightVendor
+                environment = prefill.environment
             }
             if kind == .ssh, let prefill, !prefilled {
                 prefilled = true
@@ -367,14 +383,14 @@ struct QuickConnectSheet: View {
                     jumpText = prefill.jumpSpecValue ?? ""
                 }
             }
-            if kind == .telnet {
-                if !portEdited, port != String(Host.defaultTelnetPort) {
+            if kind == .telnet || kind.isRemoteDesktop {
+                if !portEdited, port != String(kind.defaultPort) {
                     settingDefaultPort = true
-                    port = String(Host.defaultTelnetPort)
+                    port = String(kind.defaultPort)
                 }
-                return
+                if kind == .telnet { return }
             }
-            guard kind == .ssh else {
+            guard hasLogin else {
                 // The serial form has no text field at all, so there is
                 // nothing here to force a layout for — taking the user's
                 // input source away would be pure loss.
@@ -406,11 +422,11 @@ struct QuickConnectSheet: View {
 
     /// SSH and telnet: a host and a TCP port. Telnet has no login of its
     /// own — the device asks for one in the stream.
-    private var isTCP: Bool { kind == .ssh || kind == .telnet }
+    private var isTCP: Bool { kind == .ssh || kind == .telnet || kind.isRemoteDesktop }
+    /// SSH, RDP and VNC log in with a user and a password of ours.
+    private var hasLogin: Bool { kind == .ssh || kind.isRemoteDesktop }
 
-    private var defaultCredentialName: String {
-        effectiveUsername.isEmpty ? "credential" : "\(effectiveUsername)@\(targetHost)"
-    }
+    private var defaultCredentialName: String { PasswordsPlan.name(user: effectiveUsername, host: targetHost) }
 
     /// Address with surrounding whitespace/newlines stripped — pasted
     /// values often carry a trailing newline.
@@ -449,16 +465,18 @@ struct QuickConnectSheet: View {
     /// producing a DNS error that says nothing about the port. The comment on
     /// `addressError` claimed those were caught; they were not.
     private var splitTarget: (user: String?, host: String, port: Int?)? {
-        let raw = trimmedAddress
-        guard raw.contains("@") || raw.contains(":") || raw.contains("[") else {
+        // A link of this kind (`ssh://admin@10.0.0.1:2222`) is the host in it.
+        guard let raw = ConnectParser.target(trimmedAddress, scheme: kind.rawValue),
+              raw.isEmpty == trimmedAddress.isEmpty else { return nil }
+        guard raw.contains("@") || raw.contains(":") || raw.contains("[") || raw.contains("/") else {
             return (nil, raw, nil)   // an ordinary hostname: nothing to take apart
         }
         // requireHostShape: false — in a Host field, `switch1:2222` is a host
         // and a port, not a search term.
-        guard let parsed = ConnectParser.parse(raw, requireHostShape: false) else { return nil }
+        guard let parsed = ConnectParser.parse(raw, requireHostShape: false, lowestPort: kind.lowestPort) else { return nil }
         return (parsed.username.isEmpty ? nil : parsed.username,
                 parsed.address,
-                parsed.port == 22 && !raw.hasSuffix(":22") ? nil : parsed.port)
+                parsed.port == 22 && !ConnectParser.typedPort(raw) ? nil : kind.port(typed: parsed.port, in: raw))
     }
 
     /// What actually goes to the SSH layer.
@@ -484,8 +502,8 @@ struct QuickConnectSheet: View {
         // is the parser itself, not a list of characters copied out of it —
         // that list was missing ":" and let a malformed port through.
         guard splitTarget != nil else {
-            return trimmedAddress.contains(":") ? String(localized: "Port after “:” must be 1-65535")
-                                                : String(localized: "Host is not a valid address")
+            return trimmedAddress.contains(":") && !trimmedAddress.contains("/")
+                ? String(localized: "Port after “:” must be 1-65535") : String(localized: "Host is not a valid address")
         }
         if targetHost.contains("@") || targetHost.contains("[") || targetHost.contains("]") {
             return String(localized: "Host is not a valid address")
@@ -524,7 +542,7 @@ struct QuickConnectSheet: View {
             return parsedPort != nil && !targetHost.isEmpty && addressError == nil
                 && !HostFormPlan.jumpBlocksSave(fieldError: jumpError) && forwardError == nil
                 && !HostFormPlan.keyBlocksSave(authMethod, selection: credentialSelection, in: credentialStore.credentials)
-        case .telnet:
+        case .telnet, .rdp, .vnc:
             return parsedPort != nil && !targetHost.isEmpty && addressError == nil
         default: return !device.isEmpty
         }
@@ -580,7 +598,7 @@ struct QuickConnectSheet: View {
         // a trim: a pasted soft line break in the session name otherwise
         // reaches the sidebar row and the tab title intact.
         let trimmedName = ConfigurationHygiene.cleanedName(name)
-        if kind == .ssh {
+        if hasLogin {
             var hostUsername = effectiveUsername
             // Only an id that still resolves (the same rule as Edit Host).
             var credentialID = HostFormPlan.liveSelection(credentialSelection, in: model.credentialStore.credentials)
@@ -604,15 +622,15 @@ struct QuickConnectSheet: View {
                 // A name of nothing but spaces is not a name — it would be
                 // the tab title and the sidebar row.
                 name: trimmedName.isEmpty ? targetHost : trimmedName,
-                kind: .ssh,
+                kind: kind,
                 address: targetHost,
                 // isValid already guarantees a parsed in-range port; the
                 // fallback only satisfies the compiler.
-                port: parsedPort ?? 22,
+                port: parsedPort ?? kind.defaultPort,
                 username: hostUsername,
                 credentialID: credentialID,
-                cipherMode: cipherMode,
-                agentForward: agentForward
+                cipherMode: kind == .ssh ? cipherMode : nil,
+                agentForward: kind == .ssh ? agentForward : nil
             )
         } else if kind == .telnet {
             host = Host(
@@ -638,7 +656,7 @@ struct QuickConnectSheet: View {
         // read as a hole and filled from whatever saved host shares this
         // endpoint. HostEditSheet has always stored the literal — the two
         // doors now say the same thing.
-        host.vendor = vendor
+        host.vendor = kind.isRemoteDesktop ? nil : vendor
         host.noLog = noLog ? true : nil
         host.environment = environment
         if kind == .ssh, !isJumpServer { host.sshBadge = sshBadgeSwitch?.wrappedValue }
@@ -662,7 +680,7 @@ struct QuickConnectSheet: View {
         // Keychain: with `.complete` the nil credential stands, so SSHWorker
         // prompts — which is what "Enter manually" says on the label.
         let sessionPassword: String?
-        if kind == .ssh, credentialSelection == nil, !password.isEmpty, authMethod.allowsPassword {
+        if hasLogin, credentialSelection == nil, !password.isEmpty, authMethod.allowsPassword {
             sessionPassword = password
         } else {
             sessionPassword = nil
@@ -673,7 +691,7 @@ struct QuickConnectSheet: View {
             // once it knows the host is really added or updated (Keep Saved
             // Host must not leave a credential nothing uses).
             var newCredential: AppModel.NewCredential?
-            if kind == .ssh, saveCredential,
+            if hasLogin, saveCredential,
                HostFormPlan.savesTypedPassword(password, method: authMethod,
                                                credentialResolves: model.credentialStore.credential(for: credentialSelection) != nil) {
                 let typedName = credentialName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -695,8 +713,7 @@ struct QuickConnectSheet: View {
             return
         }
         // The sheet goes FIRST (as Open File does): the new tab's card may
-        // open its window-centred panel at once (a small window) and take
-        // the keyboard, and a dismiss after that left this sheet up over it
+        // take the keyboard at once, and a dismiss after that left this sheet up over it
         // (the user, 6.0 (2)).
         dismiss()
         model.connectQuick(

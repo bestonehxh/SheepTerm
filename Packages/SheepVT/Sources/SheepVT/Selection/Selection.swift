@@ -241,12 +241,18 @@ public final class Selection {
         var out = ""
         var line = s.line
         while line <= e.line {
-            guard let range = columnRange(onLine: line) else { line += 1; continue }
+            guard var range = columnRange(onLine: line) else { line += 1; continue }
             if mode == .block {
                 out += rowText(buf, line: line, range: range, trimRight: true)
                 if line < e.line { out += "\n" }
             } else {
                 let continues = line < e.line && (buf.row(line: line + 1)?.wrapped ?? false)
+                // The gap a wide character left when it wrapped is not text
+                // (`Buffer.wrappedTrimmedLength`, search's own answer).
+                if continues, let row = buf.row(line: line), let next = buf.row(line: line + 1) {
+                    let end = Swift.min(range.upperBound, buf.wrappedTrimmedLength(row, next: next, cols: buf.cols))
+                    range = Swift.min(range.lowerBound, end)..<end
+                }
                 out += rowText(buf, line: line, range: range, trimRight: !continues)
                 if line < e.line && !continues { out += "\n" }
             }

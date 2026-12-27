@@ -116,7 +116,7 @@ final class ShareLinks: ObservableObject {
     func importShare(_ content: ShareContent) throws -> Imported {
         let model = AppModel.shared
         var groups = [try ShareLinkPlan.decode(document: content.group)]
-        _ = ConfigurationHygiene.sanitize(&groups, emptyGroupName: String(localized: "Shared group"))
+        _ = ConfigurationHygiene.sanitize(&groups, emptyGroupName: String(localized: "Shared group"), paths: true)
         var group = groups[0]
         group.name = ShareNaming.importName(HostStore.cleanGroupName(group.name), taken: model.store.groups.map(\.name))
         group = ShareLinkPlan.landing(group)

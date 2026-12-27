@@ -129,6 +129,7 @@ final class SessionTerminalHost {
     /// at most 512 bytes — for Safe Paste's prompt check (`PaceSchedule.promptAtEnd`).
     private(set) var deviceTail: [UInt8] = []
 
+
     /// The serial / SSH controller calls this with every chunk the device sent, after the terminal has it.
     func noteDeviceBytes(_ bytes: [UInt8]) {
         lastDeviceByteAt = Date()
@@ -298,12 +299,10 @@ final class SessionTerminalHost {
     /// failure — and where it lives: centred over the dimmed terminal
     /// (`connectionOverlay`, a subview of the TERMINAL view, so a tab switch,
     /// a pane drag or a zoom carry it along and none of them cancels it), or
-    /// in a window-centred panel while the pane is too small to hold it.
+    /// over the window while the pane is too small to hold it.
     /// See `ConnectionCardView` / ARCHITECTURE.md §15.
     private var connectionCard: ConnectionCardView?
     private var connectionOverlay: ConnectionOverlayView?
-    private var connectionPanel: ConnectionCardPanel?
-    private var cardConstraints: [NSLayoutConstraint] = []
     /// The live question's completion: called exactly once.
     private var questionCompletion: ((ConnectionPromptReply) -> Void)?
     /// What Close / Escape does on the page on screen (progress, failure).
@@ -311,11 +310,10 @@ final class SessionTerminalHost {
     private var pageKnownHosts: (() -> Void)?
     private var pageTryAgain: (() -> Void)?
 
-    /// The pane is smaller than this: the card goes to a panel instead (the
-    /// card never shrinks its font or its width).
+    /// The pane is smaller than this: the dangerous-command question goes to a sheet instead.
     private static let cardMargin = ConnectionCardPlan.cardMargin
 
-    /// A connection card is on screen (in the pane or in its panel).
+    /// A connection card is up (in the pane or over the window).
     var hasConnectionCard: Bool { connectionCard != nil }
     /// Kept for the call sites that only care about questions.
     var hasPrompt: Bool { connectionCard != nil }
@@ -327,6 +325,10 @@ final class SessionTerminalHost {
     func beginConnectionCard(_ header: ConnectionCardHeader) {
         if connectionCard == nil {
             let card = ConnectionCardView(header: header)
+            card.refused = stillTyped
+            stray?.end()
+            stray = nil
+            typedHere = nil
             card.onFocus = { [weak self] in
                 guard let self else { return }
                 AppModel.shared.noteFocus(view: self.terminalView)
@@ -372,6 +374,7 @@ final class SessionTerminalHost {
         pageKnownHosts = nil
         pageTryAgain = nil
         questionCompletion = completion
+        typedLine = TypedLine()                 // typed before the question: dropped (`SSHWorker.dropPendingInput`)
         card.show(stage: prompt.stage, page: .question(prompt), busyCancel: onCancelAfterAnswer) { [weak self] action in self?.cardAction(action) }
         placeConnectionCard()
     }
@@ -421,23 +424,22 @@ final class SessionTerminalHost {
         pageKnownHosts = nil
         pageTryAgain = nil
         guard let card = connectionCard else { return }
-        let hadKeyboard = card.hasKeyboard
+        let hadKeyboard = card.isMine, rest = card.halfTyped
         connectionCard = nil
-        NSLayoutConstraint.deactivate(cardConstraints)
-        cardConstraints = []
-        card.removeFromSuperview()
         connectionOverlay?.onGeometryChange = nil
+        card.removeFromSuperview()
         connectionOverlay?.removeFromSuperview()
         connectionOverlay = nil
-        if let panel = connectionPanel {
-            panel.parent?.removeChildWindow(panel)
-            panel.orderOut(nil)
-            connectionPanel = nil
-        }
         // The keyboard goes back to the terminal it came from — the next
         // thing the user types after a login is a command.
         if hadKeyboard, let window = terminalView.window {
             window.makeFirstResponder(terminalView)
+            if let rest {
+                stray = StrayKeys(rest) { [weak self] window in
+                    guard let self, connectionCard == nil, terminalView.window === window else { return false }
+                    return window.firstResponder === self.terminalView || window.firstResponder === window
+                }
+            }
         }
     }
 
@@ -485,76 +487,9 @@ final class SessionTerminalHost {
         }
     }
 
-    /// In the pane when it fits — centred on the veil — else in a panel
-    /// centred over the window. Re-run on every page (the height changes),
-    /// every pane resize and every window change (a hidden tab or pane puts
-    /// the panel away; coming back brings it back).
+    /// On every page, every pane resize and every window change (a hidden tab or pane takes the card along).
     private func placeConnectionCard() {
-        guard let card = connectionCard, let overlay = connectionOverlay else { return }
-        let hadKeyboard = card.hasKeyboard
-        // One size for every stage (the card's fixed frame), so a pane that
-        // holds one page holds them all — the card never jumps in and out.
-        let needed = ConnectionCardView.cardSize
-        let size = overlay.bounds.size
-        let fits = ConnectionCardPlan.cardFits(card: needed, in: size)
-        if fits {
-            if let panel = connectionPanel {
-                panel.parent?.removeChildWindow(panel)
-                panel.orderOut(nil)
-            }
-            overlay.veiled = true
-            card.drawsChrome = true
-            if card.superview !== overlay {
-                NSLayoutConstraint.deactivate(cardConstraints)
-                card.removeFromSuperview()
-                overlay.addSubview(card)
-                cardConstraints = [
-                    card.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
-                    card.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
-                ]
-                NSLayoutConstraint.activate(cardConstraints)
-                if hadKeyboard { card.takeKeyboard() }
-            }
-            return
-        }
-        overlay.veiled = false
-        guard let window = overlay.window else {
-            // Tab switched away / pane hidden: the panel goes with it.
-            if let panel = connectionPanel {
-                panel.parent?.removeChildWindow(panel)
-                panel.orderOut(nil)
-            }
-            return
-        }
-        let panel: ConnectionCardPanel
-        if let existing = connectionPanel {
-            panel = existing
-        } else {
-            panel = ConnectionCardPanel(title: card.header.windowTitle)
-            panel.onClose = { [weak card] in card?.cancelOperation(nil) }
-            connectionPanel = panel
-        }
-        card.drawsChrome = false
-        if card.superview !== panel.contentView, let content = panel.contentView {
-            NSLayoutConstraint.deactivate(cardConstraints)
-            card.removeFromSuperview()
-            content.addSubview(card)
-            cardConstraints = [
-                card.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-                card.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-                card.topAnchor.constraint(equalTo: content.topAnchor),
-                card.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            ]
-            NSLayoutConstraint.activate(cardConstraints)
-        }
-        panel.setContentSize(NSSize(width: needed.width, height: needed.height + ConnectionCardView.panelTitleBand))
-        if panel.parent !== window {
-            panel.parent?.removeChildWindow(panel)
-            SheepAlert.center(panel, over: window)
-            window.addChildWindow(panel, ordered: .above)
-        }
-        panel.orderFront(nil)
-        if hadKeyboard { card.takeKeyboard() }
+        if let overlay = connectionOverlay { connectionCard?.sit(in: overlay) }
     }
 
     // MARK: - SafePaste
@@ -670,7 +605,7 @@ final class SessionTerminalHost {
     func cancelSafePaste(reason: SafePastePacer.EndReason = .sessionEnded) {
         // The session is gone or refuses input: a held Return (and its
         // question) has nothing left to go to.
-        if reason == .sessionEnded || reason == .inputDiscarded { cancelCommandGuard() }
+        if reason == .sessionEnded || reason == .inputDiscarded || reason == .lineRefused { cancelCommandGuard() }
         pastePacer.stop(reason: reason)
         hidePasteHUD()
         // A confirmation sheet abandoned by a tab close / reconnect must not
@@ -734,6 +669,32 @@ final class SessionTerminalHost {
     /// Set by `prepareForOrdinaryUserInput` (a real keystroke, called just
     /// before its `send`) and consumed by the next `noteOutgoing`.
     private var keystrokePending = false
+    /// What was typed here before there was a card: a password begun before its question.
+    private var typedHere: ConnectionCardPlan.Rest?
+    /// Swallows the rest of what was typed for a card, or for the session this one replaced.
+    private var stray: StrayKeys?
+    /// Letters an input method still composes have sent nothing yet.
+    var stillTyped: ConnectionCardPlan.Rest? {
+        if let connectionCard { return connectionCard.halfTyped }
+        return .latest(stray?.running, typedHere, terminalView.hasMarkedText() ? .init(at: ProcessInfo.processInfo.systemUptime, isReturn: false) : nil)
+    }
+    /// Reconnect puts a new session in the pane, and the user may still be typing for the old one ("Try Again" by the Return of
+    /// a user name): the rest of that goes nowhere either, neither to the first page nor to the shell.
+    func inherit(_ typed: ConnectionCardPlan.Rest) {
+        if let connectionCard { return connectionCard.inherit(typed) }
+        stray = StrayKeys(typed) { [weak self] window in
+            guard let self, connectionCard == nil else { return false }
+            // Its view is in no window for a moment.
+            guard let own = terminalView.window else { return AppModel.shared.selectedTab.flatMap { AppModel.shared.terminalHost(ofSession: $0.id) } === self }
+            return own === window && (window.firstResponder === terminalView || window.firstResponder === window)
+        }
+    }
+    /// Whether somebody is in the middle of a word here, which is then forgotten.
+    func forgetHalfTyped() -> Bool {
+        guard stillTyped?.runs(at: ProcessInfo.processInfo.systemUptime) == true else { return false }
+        typedLine = TypedLine()
+        return true
+    }
 
     /// Every `TerminalViewDelegate.send` calls this with its bytes. Records
     /// the line when the USER pressed Return: a key, not a paste, a snippet,
@@ -778,7 +739,7 @@ final class SessionTerminalHost {
         rows.reserveCapacity(terminal.rows)
         for y in 0..<terminal.rows {
             let row = buffer.row(y)
-            rows.append((row.string(trimRight: false), row.wrapped))
+            rows.append((buffer.partText(row, next: y + 1 < terminal.rows ? buffer.row(y + 1) : nil), row.wrapped))
         }
         return CommandHistoryCapture.logicalLine(rows: rows, cursorRow: buffer.y)
     }
@@ -851,7 +812,14 @@ final class SessionTerminalHost {
     func admitOutgoing(_ bytes: [UInt8]) -> Bool {
         if releasingHeld { return true }
         let typed = keystrokePending
-        // The connection card is up (any page, in the pane or in its panel —
+        if !hasConnectionCard, let first = bytes.first {           // the card counts its own
+            let now = ProcessInfo.processInfo.systemUptime
+            // What is not typed is a paste, or the terminal's own reply, which begins with Escape.
+            // A snippet, a broadcast and a paced line are nobody's typing.
+            let isLetter = !sendingCommand && !sendingPacedLine && (first > 0x20 && first != 0x7F || bytes.starts(with: Array("\u{1b}[200~".utf8)))      // or a bracketed paste
+            if typed || isLetter { typedHere = .refused(typedHere, isLetter: isLetter, isReturn: HeldKeys.isReturn(bytes), at: now) }
+        }
+        // The connection card is up (any page, in the pane or over the window —
         // where the terminal keeps the keyboard): nothing reaches the worker,
         // which would type it into the shell after login (6.2 (8)).
         switch ConnectionCardPlan.outgoing(cardUp: hasConnectionCard, typed: typed) {
@@ -1348,7 +1316,7 @@ final class SessionTerminalHost {
                 // a config with holes in the middle.
                 // The same goes for a session that ended or a tab switched
                 // away mid-paste: the switch is half-configured either way.
-                if reason == .inputDiscarded || reason == .deviceNotTakingInput || reason == .deviceStillSending || reason == .deviceAtPager
+                if reason == .inputDiscarded || reason == .lineRefused || reason == .deviceNotTakingInput || reason == .deviceStillSending || reason == .deviceAtPager
                     || (reason == .sessionEnded && sent < plan.lines.count) {
                     // Deferred: this completion can run inside SwiftUI's
                     // `dismantleNSView` (tab switch), where a modal must not spin.
@@ -1365,7 +1333,7 @@ final class SessionTerminalHost {
         alert.alertStyle = .warning
         alert.messageText = String(localized: "Paste stopped part-way")
         let cause = switch reason {
-        case .inputDiscarded:
+        case .inputDiscarded, .lineRefused:
             String(localized: "The session stopped accepting input after \(sent) of \(total) lines, so the rest was not sent.")
         case .deviceNotTakingInput:
             // The last line is still waiting to leave (flow control held,

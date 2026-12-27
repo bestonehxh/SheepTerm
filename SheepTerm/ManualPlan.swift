@@ -25,7 +25,7 @@ nonisolated enum ManualPlan {
         ], picture: "WhatsNew-home"),
         Topic(id: "connect", symbol: "bolt.horizontal", title: "Connecting", steps: [
             "Quick Connect (⌘K): type user@host and press Return — SSH unless you type telnet://, sftp:// or ping.",
-            "The ＋ in the tab bar opens a terminal, SSH, Serial, Telnet, Web or Ping tab.",
+            "The ＋ in the tab bar opens a terminal, SSH, Serial, Telnet, Web, RDP, VNC or Ping tab, a new Jump server, or a file transfer.",
             "Right-click a tab: New Tab, Split with, Reconnect, Duplicate.",
             "Plug in a console cable: the card at the bottom right offers to connect.",
         ], picture: "Manual-newmenu"),
@@ -45,7 +45,7 @@ nonisolated enum ManualPlan {
             "Hosts ▸ Add Hosts… opens a table: type, name, host, credential, subgroup.",
             "Paste a block from a spreadsheet (⌘V) or Import… a CSV, JSON or OpenSSH config file; the Subgroup column files hosts under the group.",
             "Blank rows are skipped; Add Hosts saves the rest into the group picked at the top.",
-        ], picture: "Manual-addhosts"),
+        ], picture: "WhatsNew-addhosts"),
         Topic(id: "rightclick", symbol: "contextualmenu.and.cursorarrow", title: "Right-click menus", steps: [
             "Empty sidebar space: Add Host, Add Hosts, New Group, Import.",
             "A group: Add Host Here, Add Subgroup, Group Icon, Set Credential for Group, Via Jump Server.",

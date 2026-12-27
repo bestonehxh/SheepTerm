@@ -579,7 +579,7 @@ enum BackupManager {
         }
     }
 
-    /// The only keys a credential entry may carry.
+    /// No key that reads like a secret beside a credential.
     ///
     /// `Credential` decodes fine with extra keys present — JSONDecoder
     /// ignores what it does not know — and `apply` writes the payload's bytes
@@ -587,6 +587,7 @@ enum BackupManager {
     /// each credential would put plaintext secrets into Application Support,
     /// which is exactly the thing this whole file exists not to do. Checking
     /// the keys by name is what closes that; a `Codable` round-trip cannot.
+    /// A newer build's field that does not read like a secret passes (6.2 (15)).
     private static func checkCredentialsCarryNoSecrets(_ data: Data) throws {
         guard let unexpectedPerEntry = CredentialFileKeys.unexpected(in: data) else {
             throw BackupError.invalidFile(name: "credentials.json",

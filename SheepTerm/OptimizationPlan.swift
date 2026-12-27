@@ -542,3 +542,11 @@ nonisolated extension OptimizationPlan.Settings: Codable {
         try c.encode(Dictionary(uniqueKeysWithValues: features.map { ($0.key.rawValue, $0.value) }), forKey: .features)
     }
 }
+
+/// Where the ＋ of "After Last Tab" stands (6.2 (15)): behind the last chip
+/// while everything fits, else still at the strip's end.
+nonisolated enum TabStripPlus {
+    static func isPinned(chips: CGFloat, plus: CGFloat, spacing: CGFloat, room: CGFloat) -> Bool {
+        room > 0 && chips + spacing + plus > room
+    }
+}

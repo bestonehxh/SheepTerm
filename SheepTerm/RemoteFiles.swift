@@ -40,15 +40,15 @@ nonisolated enum RemoteFileError: Error, Equatable, Sendable, CustomStringConver
 
     var description: String {
         switch self {
-        case .hostKeyUnknown(let fp, let type): return "Unknown host key (\(type) \(fp))"
-        case .hostKeyChanged(let fp, let type): return "HOST KEY CHANGED (\(type) \(fp))"
-        case .authenticationFailed: return "Authentication failed"
-        case .passwordRequired: return "Password required"
-        case .notFound(let p): return "Not found: \(p)"
-        case .permissionDenied(let p): return "Permission denied: \(p)"
-        case .alreadyExists(let p): return "Already exists: \(p)"
+        case .hostKeyUnknown(let fp, let type): return String(localized: "Unknown host key (\(type) \(fp))")
+        case .hostKeyChanged(let fp, let type): return String(localized: "HOST KEY CHANGED (\(type) \(fp))")
+        case .authenticationFailed: return String(localized: "Authentication failed")
+        case .passwordRequired: return String(localized: "Password required")
+        case .notFound(let p): return String(localized: "Not found: \(p)")
+        case .permissionDenied(let p): return String(localized: "Permission denied: \(p)")
+        case .alreadyExists(let p): return String(localized: "Already exists: \(p)")
         case .unsupported(let what): return what
-        case .cancelled: return "Cancelled"
+        case .cancelled: return String(localized: "Cancelled")
         case .connection(let why): return why
         case .remote(let why): return why
         }
