@@ -274,6 +274,76 @@ final class ShareDriveTests: XCTestCase {
         XCTAssertTrue(again.hasGranted(GoogleOAuth.driveFileScope))
     }
 
+    /// Google refuses Drive (2026-12-26…29, an orange ring and no word): the reason, Sign In Again for the same account, and Sync goes on with
+    /// the vault still open. A cancel, the box left empty again or another account leaves the button there.
+    @MainActor func testSignInAgainKeepsTheVaultOpen() async throws {
+        final class Log: @unchecked Sendable { let lock = NSLock(); var urls: [URL] = []; var answers: [GoogleOAuth.TokenResponse] = []; var follow = true
+            func take() -> GoogleOAuth.TokenResponse { lock.withLock { answers.removeFirst() } } }
+        actor Gate { var error: SyncBackendError?; func set(_ e: SyncBackendError?) { error = e }; func check() throws { if let error { throw error } } }
+        struct Guarded: SyncBackend { let inner: MemorySyncBackend, gate: Gate
+            func read(_ n: String) async throws -> Data? { try await gate.check(); return try await inner.read(n) }
+            func versions(_ n: [String]) async throws -> [String: String] { try await gate.check(); return try await inner.versions(n) }
+            func write(_ n: String, _ d: Data) async throws { try await gate.check(); try await inner.write(n, d) }
+            func delete(_ n: String) async throws { try await gate.check(); try await inner.delete(n) } }
+        @MainActor final class Empty: SyncDataSource {
+            func syncSnapshot() -> SyncSnapshot { SyncSnapshot(records: [:]) }
+            func syncApply(_ changes: [String: Data?], firstJoin: Bool) -> SyncApplyResult { SyncApplyResult(failed: []) }
+        }
+        let log = Log(), gate = Gate(), backend = Guarded(inner: MemorySyncBackend(), gate: gate), drive = GoogleOAuth.scopes
+        func answer(_ refresh: String, _ email: String, _ scopes: [String]) -> GoogleOAuth.TokenResponse {
+            GoogleOAuth.TokenResponse(accessToken: "a", expiresIn: 3600, refreshToken: refresh, email: email, picture: nil, scopes: scopes) }
+        log.answers = [answer("r1", "a@gmail.com", drive), answer("rX", "b@gmail.com", drive), answer("rY", "a@gmail.com", ["openid"]), answer("r2", "a@gmail.com", drive)]
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sd-\(UUID().uuidString)"), secrets = SyncEngineTests.MemorySecrets()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let engine = SyncEngine(configuration: SyncConfiguration(
+            appName: "TestApp", google: GoogleClient(clientID: "1-x.apps.googleusercontent.com", clientSecret: nil),
+            keychainService: "unused", stateDirectory: dir, deviceName: "M", debounce: .milliseconds(10), interval: .seconds(3600)),
+            secrets: secrets, transport: GoogleTransport(exchangeCode: { _, _, _, _ in log.take() }, makeAccount: { _, _, _ in (StubAccount("a@gmail.com"), backend) }))
+        engine.openURL = { url in
+            log.lock.withLock { log.urls.append(url) }
+            guard log.follow else { return }
+            let q = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!, v = { (n: String) in q.first { $0.name == n }!.value! }
+            Task { _ = try? await URLSession.shared.data(from: URL(string: "\(v("redirect_uri"))?code=c&state=\(v("state"))")!) }
+        }
+        let source = Empty(); engine.dataSource = source
+        XCTAssertNil(engine.attention)
+        await engine.signIn(); XCTAssertEqual(engine.attention, .setPassphrase)
+        try await engine.createVault(passphrase: "correct horse"); await engine.syncNow()
+        XCTAssertEqual(engine.phase, .ready); XCTAssertNil(engine.lastError); XCTAssertNil(engine.attention)
+
+        // A hiccup says nothing the first time; the second in a row does. Neither asks for a sign-in.
+        await gate.set(.http(503, "backend error"))
+        await engine.syncNow(); XCTAssertNotNil(engine.lastError); XCTAssertNil(engine.attention)
+        await engine.syncNow(); XCTAssertEqual(engine.attention, .problem); XCTAssertFalse(engine.needsSignIn)
+        await gate.set(nil); await engine.syncNow(); XCTAssertNil(engine.attention)
+
+        await gate.set(.http(403, "Request had insufficient authentication scopes."))
+        await engine.syncNow(); XCTAssertTrue(engine.needsSignIn); XCTAssertEqual(engine.attention, .signInAgain); XCTAssertEqual(engine.phase, .ready)
+
+        log.follow = false                                                       // cancelled
+        let waiting = Task { await engine.signInAgain() }
+        while log.urls.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(engine.isAuthorizing); engine.cancelSignIn(); await waiting.value
+        XCTAssertEqual(engine.attention, .signInAgain); XCTAssertFalse(engine.isAuthorizing); XCTAssertEqual(engine.phase, .ready)
+        log.follow = true
+        for _ in 0..<2 {                                                         // another account; the Drive box left empty
+            await engine.signInAgain()
+            XCTAssertEqual(engine.attention, .signInAgain); XCTAssertEqual(SyncEngine.refreshToken(in: secrets), "r1"); XCTAssertEqual(engine.account, "a@gmail.com")
+        }
+        await gate.set(nil); await engine.signInAgain()
+        XCTAssertEqual(engine.phase, .ready, "the vault stayed open"); XCTAssertNil(engine.lastError); XCTAssertNil(engine.attention)
+        XCTAssertEqual(SyncEngine.refreshToken(in: secrets), "r2")
+        let last = URLComponents(url: log.urls.last!, resolvingAgainstBaseURL: false)!.queryItems!
+        XCTAssertEqual(last.first { $0.name == "scope" }?.value, GoogleOAuth.scopes.joined(separator: " ")); XCTAssertEqual(last.first { $0.name == "login_hint" }?.value, "a@gmail.com")
+    }
+
+    @MainActor func testOnlyARefusalAsksForASignIn() {
+        for (status, message, refused) in [(403, "Request had insufficient authentication scopes.", true), (403, "", true), (403, "User Rate Limit Exceeded", false),
+                                           (403, "The user's Drive storage quota has been exceeded.", false), (503, "backend error", false)] {
+            XCTAssertEqual(SyncEngine.isDriveRefusal(SyncBackendError.http(status, message)), refused, message)
+        }
+    }
+
     func testTokenResponseCarriesTheGrantedScopes() throws {
         let data = Data(#"{"access_token":"t","expires_in":3600,"refresh_token":"r","scope":"openid https://www.googleapis.com/auth/drive.file email"}"#.utf8)
         XCTAssertEqual(try GoogleOAuth.parseTokenResponse(data, status: 200).scopes,

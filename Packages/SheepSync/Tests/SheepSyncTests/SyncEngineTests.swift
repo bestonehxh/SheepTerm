@@ -884,6 +884,7 @@ final class SyncEngineTests: XCTestCase {
             }
             await engine.signIn(); XCTAssertEqual(engine.phase, .checkingVault)
             XCTAssertEqual(engine.lastError?.contains("was not allowed at sign-in"), scopes == ["openid"], engine.lastError ?? "-")
+            XCTAssertEqual(engine.attention, .signInAgain)
             await engine.signOut(); XCTAssertEqual(engine.phase, .signedOut); XCTAssertNil(engine.lastError); XCTAssertNil(SyncEngine.refreshToken(in: secrets))
         }
     }

@@ -665,16 +665,12 @@ struct NewTabSubmenu: View {
     }
 }
 
-/// Holds the NSView a SwiftUI control sits on, so an NSMenu can pop under it.
-final class MenuAnchorBox {
-    weak var view: NSView?
-}
-
+/// Puts the control's NSView into its box (`ViewAnchor.swift`), so an NSMenu can pop under it.
 struct MenuAnchorView: NSViewRepresentable {
     let box: MenuAnchorBox
     final class Flipped: NSView { override var isFlipped: Bool { true } }
-    func makeNSView(context: Context) -> NSView { let v = Flipped(); box.view = v; return v }
-    func updateNSView(_ nsView: NSView, context: Context) { box.view = nsView }
+    func makeNSView(context: Context) -> NSView { let v = Flipped(); box.note(v); return v }
+    func updateNSView(_ nsView: NSView, context: Context) { box.note(nsView) }
 }
 
 struct SheepLineMark: View {

@@ -162,6 +162,20 @@ struct SyncSettingsSection: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.red)
             }
+            if engine.needsSignIn {
+                HStack(spacing: 8) {
+                    if engine.isAuthorizing {
+                        ProgressView().controlSize(.small)
+                        Text("Finish signing in in your browser…")
+                        Spacer()
+                        Button("Cancel") { engine.cancelSignIn() }
+                    } else {
+                        Button("Sign In Again") { Task { await engine.signInAgain() } }
+                            .buttonStyle(.borderedProminent)
+                        Spacer()
+                    }
+                }
+            }
         }
         .noAutoFill()
         .onChange(of: engine.phase) {
@@ -223,7 +237,7 @@ struct SyncAccountButton: View {
     /// Use Locally on the card (6.2 (10)): the button says Local, not Sign In.
     @AppStorage(SyncLocalChoice.key) private var useLocally = false
     /// The button's NSView, so the card can sit exactly above it.
-    @State private var anchor = AnchorBox()
+    @State private var anchor = MenuAnchorBox()
 
     /// A build without the Google secret (a public clone) has no Sync at
     /// all — no button that could only fail.
@@ -238,7 +252,17 @@ struct SyncAccountButton: View {
             if signedIn {
                 // The panel's proportions (ring and gap ≈ 1/20 of the
                 // picture) at bar size: the picture stays the thing you see.
-                SyncAvatarView(size: 18, ring: 1, gap: 1)
+                HStack(spacing: 6) {
+                    SyncAvatarView(size: 18, ring: 1, gap: 1)
+                    if let word {
+                        Text(word)
+                            .font(.system(size: 12, weight: .medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)     // "Enter Passphrase" whole at the sidebar's 200 pt
+                            .foregroundStyle(Theme.tabText)
+                    }
+                }
+                .padding(.leading, word == nil ? 0 : -4)      // the picture stays where it is without the word
             } else {
                 HStack(alignment: .center, spacing: 5) {
                     Group {
@@ -258,11 +282,11 @@ struct SyncAccountButton: View {
             }
         }
         // The bar's icon box (`ChromeIconBox`); Sign In is as wide as its words.
-        .buttonStyle(ChromeIconButtonStyle(width: signedIn ? 26 : nil))
+        .buttonStyle(ChromeIconButtonStyle(width: signedIn && word == nil ? 26 : nil))
         .help(helpText)
         .accessibilityLabel(signedIn ? "Sync account" : isLocal ? "Local, not synced" : "Sign in to Sync")
         .accessibilityValue(signedIn ? helpText : "")
-        .background(AnchorReader(box: anchor))
+        .background(MenuAnchorView(box: anchor))
         .task(id: engine.accountPicture) { await avatar.fetchGooglePhoto(engine.accountPicture) }
     }
 
@@ -270,6 +294,17 @@ struct SyncAccountButton: View {
         switch engine.phase {
         case .notConfigured, .signedOut, .signingIn: return false
         default: return true
+        }
+    }
+
+    /// 6.2 (51): only while Sync waits for the user; the orange ring alone said nothing.
+    private var word: String? {
+        switch engine.attention {
+        case .enterPassphrase: return String(localized: "Enter Passphrase")
+        case .setPassphrase: return String(localized: "Set Passphrase")
+        case .signInAgain: return String(localized: "Sign In Again")
+        case .problem: return String(localized: "Sync Problem")
+        case nil: return nil
         }
     }
 
@@ -771,7 +806,7 @@ final class AccountCardPanel: NSObject, NSWindowDelegate {
     }
 
     private func show(above anchor: NSView?) {
-        guard let anchor, let window = anchor.window else { return }
+        guard let window = AccountCardPlace.window(anchor: anchor, main: NSApp.mainWindow, all: NSApp.windows) else { return }
         let inset: CGFloat = 6
         let margin = AccountCard.margin
         let measure = NSHostingView(rootView: AccountCard(tipX: 0, onHeight: { _ in }))
@@ -783,7 +818,7 @@ final class AccountCardPanel: NSObject, NSWindowDelegate {
         // tail never moves and nothing resizes the window mid-animation —
         // resizing it did, frame by frame, and the bottom edge flickered.
         // The empty part above the card is transparent.
-        let inWindow = anchor.convert(anchor.bounds, to: nil)
+        let inWindow = AccountCardPlace.rect(anchor: anchor, window: window)
         let onScreen = window.convertToScreen(inWindow)
         let visible = (window.screen ?? NSScreen.main)?.visibleFrame ?? .infinite
         var origin = NSPoint(x: onScreen.minX - inset - margin, y: onScreen.maxY + 1)
@@ -955,19 +990,4 @@ nonisolated struct CardBubble: Shape {
         path.closeSubpath()
         return path
     }
-}
-
-/// Holds the NSView behind a SwiftUI view (for placing a panel next to it).
-final class AnchorBox {
-    weak var view: NSView?
-}
-
-struct AnchorReader: NSViewRepresentable {
-    let box: AnchorBox
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        box.view = view
-        return view
-    }
-    func updateNSView(_ view: NSView, context: Context) { box.view = view }
 }

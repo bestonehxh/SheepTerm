@@ -96,6 +96,11 @@ public enum SyncPhase: Equatable, Sendable {
     case ready
 }
 
+/// `SyncEngine.attention`.
+public enum SyncAttention: Equatable, Sendable, CaseIterable {
+    case enterPassphrase, setPassphrase, signInAgain, problem
+}
+
 public enum SyncEngineError: Error, Equatable, LocalizedError {
     case vaultAlreadyExists
     case noVault
@@ -170,7 +175,24 @@ public final class SyncEngine {
     public private(set) var isOnline = true
     public private(set) var lastSync: Date?
     /// The last failure, in words for the user; cleared by a good sync.
-    public private(set) var lastError: String?
+    public private(set) var lastError: String? { didSet { needsSignIn = false } }
+    /// `lastError` is Google refusing Drive to this sign-in: only the user can end it, with `signInAgain`.
+    public private(set) var needsSignIn = false
+    /// Failures in a row; one alone (a hiccup at Google) is not worth a word beside the account.
+    private var failures = 0
+
+    /// What waits for the user, said in a word beside the account (the ring's colour alone told nobody what to do).
+    public var attention: SyncAttention? {
+        guard isOnline else { return nil }
+        switch phase {
+        case .notConfigured, .signedOut, .signingIn: return nil
+        case .needsPassphrase: return .enterPassphrase
+        case .needsNewPassphrase: return .setPassphrase
+        case .checkingVault, .ready:
+            if needsSignIn { return .signInAgain }
+            return lastError != nil && failures != 1 ? .problem : nil
+        }
+    }
 
     @ObservationIgnored public weak var dataSource: SyncDataSource?
     /// Opens the Google sign-in page (the app passes NSWorkspace.open).
@@ -501,6 +523,34 @@ public final class SyncEngine {
               phase != .signedOut, phase != .notConfigured, phase != .signingIn else { throw ShareError.notSignedIn }
         if hasGranted(scope) { return }
         guard !isAuthorizing else { return }
+        try await reauthorize(as: current, requesting: GoogleOAuth.incrementalScopes(adding: scope), needing: scope)
+    }
+
+    /// Google refuses Drive to this sign-in (`needsSignIn`): its page once more for the SAME account, and Sync goes on where it was.
+    /// Unlike Sign Out and in, the vault stays open, so no passphrase is asked for. A cancel changes nothing.
+    public func signInAgain() async {
+        guard let current = state.account, googleAccount != nil, config.google.isConfigured, !isAuthorizing,
+              phase != .signedOut, phase != .notConfigured, phase != .signingIn else { return }
+        let started = epoch
+        do {
+            try await reauthorize(as: current, requesting: GoogleOAuth.scopes, needing: GoogleOAuth.driveScope)
+        } catch {
+            guard epoch == started, (error as? GoogleOAuth.OAuthError) != .cancelled else { return }
+            if case SyncEngineError.superseded = error { return }
+            lastError = describe(error)
+            needsSignIn = true
+            return
+        }
+        switch phase {
+        case .checkingVault:
+            epoch &+= 1                 // a check still waiting on the old sign-in says nothing any more
+            await checkVault()
+        case .ready: await syncNow()
+        default: lastError = nil
+        }
+    }
+
+    private func reauthorize(as current: String, requesting scopes: [String], needing scope: String) async throws {
         isAuthorizing = true
         defer { isAuthorizing = false; loopback = nil }
         let started = epoch
@@ -511,7 +561,7 @@ public final class SyncEngine {
             let expected = try GoogleOAuth.makeState()
             let redirect = try await receiver.start(expectedState: expected)
             openURL(GoogleOAuth.authorizationURL(client: config.google, redirectURI: redirect, pkce: pkce, state: expected,
-                                                 loginHint: current, scopes: GoogleOAuth.incrementalScopes(adding: scope),
+                                                 loginHint: current, scopes: scopes,
                                                  includeGrantedScopes: true))
             let parameters = try await receiver.waitForRedirect(timeout: 300)
             let code = try GoogleOAuth.code(from: parameters, expectedState: expected)
@@ -527,9 +577,7 @@ public final class SyncEngine {
             guard Self.setRefreshToken(refresh, in: secrets) else {
                 throw GoogleOAuth.OAuthError.server("the Keychain refused to store the sign-in")
             }
-            var scopes = Set(state.scopes ?? [])
-            scopes.formUnion(answer.scopes ?? [scope])
-            state.scopes = scopes.sorted()
+            state.scopes = Set(state.scopes ?? []).union(answer.scopes ?? [scope]).sorted()
             saveState()
             // A sync running right now finishes on the account it started with.
             if let run = currentRun { await run.value }
@@ -614,6 +662,7 @@ public final class SyncEngine {
             guard epoch == started, phase == .checkingVault else { return }
             cachedKeyFile = file
             lastError = nil
+            failures = 0
             phase = file == nil ? .needsNewPassphrase : .needsPassphrase
         } catch {
             guard epoch == started, phase == .checkingVault else { return }
@@ -808,6 +857,7 @@ public final class SyncEngine {
                 do {
                     let outcome = try await syncOnce(backend: backend, sealer: sealer, dataSource: dataSource)
                     lastError = outcome.warning
+                    failures = 0
                     if outcome.applied, !followedUp {
                         followedUp = true
                         syncAgain = true
@@ -1015,13 +1065,22 @@ public final class SyncEngine {
             phase = .signedOut
         }
         lastError = describe(error)
+        failures += 1
+        needsSignIn = phase != .signedOut && Self.isDriveRefusal(error)
+    }
+
+    /// 403 also means "too fast" and "Drive is full", which no sign-in mends.
+    static func isDriveRefusal(_ error: Error) -> Bool {
+        guard case SyncBackendError.http(403, let message) = error else { return false }
+        let text = message.lowercased()
+        return !["rate limit", "quota", "limit exceeded"].contains { text.contains($0) }
     }
 
     private func describe(_ error: Error) -> String {
         switch error {
         // Google's page has a tick box for Drive, and leaving it empty still signs in.
         case SyncBackendError.http(403, _) where state.scopes.map({ !$0.contains(GoogleOAuth.driveScope) }) ?? false:
-            return "Google Drive was not allowed at sign-in. Sign out, sign in again and tick Google Drive."
+            return "Google Drive was not allowed at sign-in. Sign in again and tick Google Drive."
         case VaultCryptoError.wrongPassphrase: return "That passphrase does not open this vault."
         case VaultCryptoError.damaged("data file header"):
             // Only a pre-release test build ever wrote a data file without
