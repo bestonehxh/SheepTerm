@@ -268,7 +268,11 @@ final class AppModel: ObservableObject {
     }
     // Launch clean like Terminal.app — the sidebar opens with ⌘0 or the
     // toolbar button when needed — unless Settings ▸ Show Sidebar at Launch.
-    @Published var sidebarShown = SidebarLaunch.shown(stored: UserDefaults.standard.object(forKey: SidebarLaunch.key))
+    @Published var sidebarShown = SidebarLaunch.shown(stored: UserDefaults.standard.object(forKey: SidebarLaunch.key)) {
+        didSet { if sidebarShown != oldValue { sidebarRepair.changed() } }
+    }
+    /// The window is looked at after each change of it (6.2 (52)).
+    private(set) lazy var sidebarRepair = SidebarRepair(self)
     // Persisted by the resize handle's drag .onEnded — writing UserDefaults
     // in a didSet here would hit disk on every drag frame.
     @Published var sidebarWidth: CGFloat = {

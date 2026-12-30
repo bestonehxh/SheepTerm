@@ -661,6 +661,8 @@ struct TabItemView: View {
         .accessibilityValue(StatusInfoDisplay.text(tab.statusInfo) ?? "")
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityHint("Switches to this session")
+        // The tap gesture is not a press: VoiceOver's own changed nothing (6.2 (52)).
+        .accessibilityAction { onSelect() }
         // children: .ignore above also swallows the × button, so VoiceOver had
         // no way to close a tab from the strip at all — the whole chip read as
         // one element whose only action was "switch to it".
@@ -867,5 +869,6 @@ struct HomeChip: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Home")
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { onSelect() }
     }
 }

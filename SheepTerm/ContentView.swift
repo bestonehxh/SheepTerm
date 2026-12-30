@@ -173,6 +173,7 @@ struct SidebarSlot: View {
         let floor = SidebarWidth.floor(levels: levels)
         SidebarView(store: store)
             .frame(width: SidebarWidth.shown(own: model.sidebarWidth, levels: levels))
+            .background(SidebarMark())
             .onAppear { model.sidebarFloor = floor }
             .onChange(of: floor) { _, now in model.sidebarFloor = now }
     }

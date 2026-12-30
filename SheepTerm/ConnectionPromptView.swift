@@ -727,9 +727,10 @@ final class ConnectionCardView: NSView {
         let home = floating ? content ?? pane : pane
         if superview === home, floating { return }                    // where it is, or where it was dragged to
         let hadKeyboard = hasKeyboard, moved = superview !== home
-        model.floats = floating
+        // Often called while SwiftUI draws the window (the pane is just put there): said only when it is news.
+        if model.floats != floating { model.floats = floating }
         if moved {
-            model.focusOnAppear = hadKeyboard          // SwiftUI's onAppear runs again in the new place
+            if model.focusOnAppear != hadKeyboard { model.focusOnAppear = hadKeyboard }          // SwiftUI's onAppear runs again in the new place
             let others = home.subviews.compactMap { $0 as? ConnectionCardView }
             step = floating ? (0...).first { n in !others.contains { $0.step == n } }! : 0
             // Under the card being typed in.
